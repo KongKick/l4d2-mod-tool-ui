@@ -2,7 +2,7 @@
 
 > 求生之路 2（Left 4 Dead 2）Mod 管理工具箱。用 Tauri 2 打包成桌面应用，界面为 React + TypeScript，业务逻辑全部由本地 Java 后端提供。
 
-- 后端仓库：[l4d2_mod_tool](https://github.com/Kick/l4d2_mod_tool)
+- 后端仓库：[l4d2_mod_tool](https://github.com/KongKick/l4d2_mod_tool)
 - 开源协议：GPL-3.0
 
 ## 界面
