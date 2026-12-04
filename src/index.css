@@ -1,0 +1,1474 @@
+/* ============================================================
+   设计基础层
+   - Tailwind v4 入口（@import + @theme 映射）
+   - 毛玻璃材质：原生 backdrop-filter，模糊 10~12px
+   - 颜色全部来自主题变量（src/theme/builtin.ts），换主题只改变量
+   ============================================================ */
+
+@import "tailwindcss";
+
+/* ---------- 主题变量 -> Tailwind 工具类 ---------- */
+@theme {
+  --font-display: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  --color-ink: var(--text);
+  --color-dim: var(--text-dim);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-hi: var(--accent-hi);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+
+  --radius-card: var(--radius);
+  --radius-panel: var(--radius-lg);
+}
+
+/* ---------- 兜底变量（主题未加载时仍可读） ---------- */
+:root {
+  --bg-a: #ece5d9;
+  --bg-b: #f8f5ee;
+  --bg-c: #ddd4c5;
+  --blob-1: rgba(198, 170, 122, 0.40);
+  --blob-2: rgba(214, 192, 158, 0.30);
+  --blob-3: rgba(176, 166, 148, 0.34);
+  --blob-4: rgba(255, 252, 245, 0.66);
+
+  --shell-bg: rgba(255, 253, 248, 0.44);
+  --sidebar-bg: rgba(252, 249, 242, 0.58);
+  --card-bg: rgba(255, 252, 246, 0.64);
+  --card-bg-soft: rgba(255, 251, 243, 0.40);
+  --inset: rgba(240, 234, 224, 0.80);
+  --inset-2: rgba(255, 253, 249, 0.92);
+
+  --border: rgba(54, 43, 26, 0.1);
+  --border-strong: rgba(54, 43, 26, 0.2);
+  --border-soft: rgba(255, 255, 255, 0.78);
+  --edge: rgba(54, 43, 26, 0.07);
+  --glass-hi: rgba(255, 255, 255, 0.82);
+
+  --text: #231d14;
+  --text-dim: #574c3b;
+  --text-faint: #857963;
+  --text-invert: #ffffff;
+
+  --accent: #96701f;
+  --accent-hi: #b58a35;
+  --accent-deep: #7b5a15;
+  --accent-soft: rgba(150, 112, 31, 0.1);
+  --accent-contrast: #fffdf6;
+
+  --ok: #4a7a56;
+  --warn: #b06a1e;
+  --danger: #b35048;
+  --info: #4c7183;
+  --violet: #8a5f7c;
+
+  --shadow-lg: 0 28px 64px -24px rgba(48, 36, 20, 0.26);
+  --shadow-md: 0 16px 40px -20px rgba(48, 36, 20, 0.22);
+  --shadow-sm: 0 6px 18px -10px rgba(48, 36, 20, 0.18);
+  --glow: 0 0 0 3px rgba(150, 112, 31, 0.2);
+
+  --radius-lg: 18px;
+  --radius: 14px;
+  --radius-sm: 9px;
+  --blur: 10px;
+  --blur-lg: 12px;
+  --vibrancy: saturate(150%);
+  --noise: 0.035;
+  /* 毛玻璃浓度：设置页可调，按比例缩放各层玻璃的底色浓度（100% = 设计默认） */
+  --glass-level: 100%;
+}
+
+/* ---------- 滑块 ---------- */
+/* 原生 range 的轨道隐藏，只保留拨块：进度条由外层渐变 div 负责，拨块做成玻璃珠 */
+.range-glass {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+}
+
+.range-glass::-webkit-slider-runnable-track {
+  height: 18px;
+  background: transparent;
+}
+
+.range-glass::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  background: var(--card-bg);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    0 1px 4px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(6px);
+  transition: transform 0.12s ease;
+}
+
+.range-glass::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.range-glass:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    var(--glow);
+}
+
+.range-glass::-moz-range-track {
+  height: 18px;
+  background: transparent;
+}
+
+.range-glass::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  background: var(--card-bg);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    0 1px 4px rgba(0, 0, 0, 0.22);
+}
+
+/* ---------- 基础排版 ---------- */
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: transparent; /* 背景由 .app-canvas 渲染，配合 Tauri 透明窗口 */
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  input,
+  select,
+  button,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    color: var(--text);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--text-faint) 40%, transparent) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+    background-color: color-mix(in srgb, var(--text-faint) 34%, transparent);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+  }
+
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+/* ============================================================
+   背景画布
+   大半径低频渐变 + 极淡颗粒，为玻璃层提供可折射的底色层次
+   ============================================================ */
+
+.app-canvas {
+  position: relative;
+  height: 100vh;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(152deg, var(--bg-a) 0%, var(--bg-b) 46%, var(--bg-c) 100%);
+}
+
+.app-canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(46% 40% at 10% -8%, var(--blob-1), transparent 68%),
+    radial-gradient(38% 34% at 94% 2%, var(--blob-2), transparent 66%),
+    radial-gradient(54% 48% at 82% 108%, var(--blob-3), transparent 70%),
+    radial-gradient(32% 30% at 32% 70%, var(--blob-4), transparent 74%);
+}
+
+/* 玻璃颗粒：不是模糊，只是材质噪点 */
+.app-canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--noise);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+}
+
+/* ============================================================
+   毛玻璃材质
+   统一 1px 细边框 + 顶部内高光 + 柔和外阴影
+   放在 components 层：Tailwind 工具类（如 w-[136px]、p-4）可以覆盖这里
+   ============================================================ */
+
+@layer components {
+
+.glass-panel {
+  background: color-mix(in srgb, var(--sidebar-bg) var(--glass-level), transparent);
+  border: 1px solid var(--edge);
+  border-right-color: var(--border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    var(--shadow-md);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+}
+
+.glass-card {
+  background: color-mix(in srgb, var(--card-bg) var(--glass-level), transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    var(--shadow-md);
+  backdrop-filter: blur(var(--blur)) var(--vibrancy);
+  -webkit-backdrop-filter: blur(var(--blur)) var(--vibrancy);
+}
+
+.glass-soft {
+  background: color-mix(in srgb, var(--card-bg-soft) var(--glass-level), transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.glass-raised {
+  background: color-mix(in srgb, var(--card-bg) var(--glass-level), transparent);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    var(--shadow-lg);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+}
+
+/* 悬浮工具条：只用很薄的一层玻璃底，让背后行内容透出来；顶部一抹高光负责“玻璃边” */
+.glass-toolbar {
+  background-color: color-mix(in srgb, var(--card-bg) 30%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--glass-hi) 42%, transparent),
+    transparent 62%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 90%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 40%, transparent),
+    var(--shadow-lg);
+  backdrop-filter: blur(var(--blur-lg)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--blur-lg)) saturate(160%);
+}
+
+/* 暗色下同样的低透明度会糊进背景，稍加厚一点并加强描边，保持可读 */
+[data-mode="dark"] .glass-toolbar {
+  background-color: color-mix(in srgb, var(--card-bg) 56%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border-strong));
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 55%, transparent),
+    var(--shadow-lg);
+}
+
+/* 轻透浮层：下拉/选择器这类盖在表格上的面板。
+   底色只留很薄的一层，背后行内容能明显透出来，模糊才看得出来；
+   顶部一抹高光 + 内描边负责保持“玻璃边”，避免被误认成实色卡片 */
+.glass-float {
+  background-color: color-mix(
+    in srgb,
+    var(--card-bg) calc(var(--glass-level) * 0.2),
+    transparent
+  );
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--glass-hi) 26%, transparent),
+    transparent 55%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 70%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 38%, transparent),
+    var(--shadow-lg);
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+}
+
+/* 暗色底本身就不透光，浮层需要略厚的底色才能与背景区分 */
+[data-mode="dark"] .glass-float {
+  background-color: color-mix(in srgb, var(--card-bg) 48%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
+}
+
+/* 自绘标题栏：无边框窗口的拖动区，玻璃底跟随主题 */
+.titlebar {
+  background: color-mix(in srgb, var(--shell-bg) 72%, transparent);
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-hi);
+  backdrop-filter: blur(var(--blur)) var(--vibrancy);
+  -webkit-backdrop-filter: blur(var(--blur)) var(--vibrancy);
+}
+
+/* 侧栏右侧的 1px 高光分隔，避免两个大玻璃面糊在一起 */
+.sidebar-edge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: -1px;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--accent) 30%, transparent) 22%,
+    var(--border-strong) 52%,
+    transparent
+  );
+  opacity: 0.7;
+}
+
+/* ============================================================
+   按钮
+   ============================================================ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease,
+    opacity 0.14s ease;
+}
+
+.btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.btn-xs {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.btn-square {
+  width: 34px;
+  padding: 0;
+}
+
+.btn-primary {
+  color: var(--accent-contrast);
+  background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+  border-color: color-mix(in srgb, var(--accent-deep) 46%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 6px 16px -8px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--accent-hi), var(--accent-hi));
+}
+
+.btn-primary:active:not(:disabled) {
+  background: var(--accent-deep);
+}
+
+.btn-glass {
+  color: var(--text);
+  background: var(--card-bg-soft);
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-hi);
+}
+
+.btn-glass:hover:not(:disabled) {
+  background: var(--card-bg);
+  border-color: var(--border-strong);
+}
+
+.btn-ghost {
+  color: var(--text-dim);
+  background: transparent;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--card-bg-soft);
+  border-color: var(--border);
+}
+
+.btn-danger {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+}
+
+.btn:focus-visible,
+.icon-action:focus-visible {
+  outline: none;
+  box-shadow: var(--glow);
+}
+
+/* ============================================================
+   表单
+   ============================================================ */
+
+.field {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.field::placeholder {
+  color: var(--text-faint);
+}
+
+.field:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.field:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--inset-2);
+  box-shadow: var(--glow);
+}
+
+.field:disabled {
+  opacity: 0.55;
+}
+
+select.field {
+  appearance: none;
+  padding-right: 30px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-faint) 50%),
+    linear-gradient(135deg, var(--text-faint) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 14px,
+    calc(100% - 10px) 14px;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+/* ============================================================
+   复选框
+   视觉：16px 细边玻璃方块，选中只加淡金底 + 细勾，不铺满金色
+         （几百行同时选中时，实心色块会让表格变得很脏）
+   操作：外面套 <label class="cb-hit"> 把点击区扩到 26×26，比原生更好点
+   ============================================================ */
+
+.cb-hit {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: -5px; /* 抵消撑高的部分，不改变行高 */
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.cb-hit:hover {
+  background: var(--card-bg-soft);
+}
+
+input.checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--text-faint) 52%, transparent);
+  border-radius: 4.5px;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.cb-hit:hover input.checkbox:not(:checked):not(:indeterminate) {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+}
+
+input.checkbox:checked,
+input.checkbox:indeterminate {
+  border-color: color-mix(in srgb, var(--accent) 78%, transparent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 1px 0 var(--glass-hi);
+}
+
+/* 勾：两段细线拼成的对勾，比 mask 图形更锐利，线宽随主题色 */
+input.checkbox:checked::after {
+  content: "";
+  position: absolute;
+  top: 47%;
+  left: 50%;
+  width: 3.5px;
+  height: 7px;
+  border: solid var(--accent);
+  border-width: 0 1.7px 1.7px 0;
+  transform: translate(-50%, -55%) rotate(42deg);
+}
+
+/* 半选：表头只选中部分行时显示横杠 */
+input.checkbox:indeterminate::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 8px;
+  height: 1.7px;
+  border-radius: 999px;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+}
+
+input.checkbox:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: var(--glow);
+}
+
+input.checkbox:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 选择列：固定窄列，居中，右侧 1px 极淡分隔线 */
+.data-table .col-select {
+  text-align: center;
+  padding-left: 0;
+  padding-right: 0;
+  border-right: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+/* 首位数据列：无勾选列时贴左边界给 12px，有勾选列时缩小到 4px，
+   因为 36px 的居中勾选列本身已经提供了视觉留白 */
+.data-table .col-first {
+  padding-left: 12px;
+}
+
+.data-table .col-first.with-select {
+  padding-left: 4px;
+}
+
+/* 选中行：淡金底 + 左侧竖条 + 上下细线，连续选中时形成清晰的色带 */
+.data-table tbody tr.row-selected td {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--accent) 22%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.data-table tbody tr.row-selected:hover td {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+
+.data-table tbody tr.row-selected td.col-select {
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    inset 0 1px 0 color-mix(in srgb, var(--accent) 22%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* 隐藏勾选列时，左侧竖条改画在第一列，框选/连选后仍能一眼看出选中的行 */
+.data-table tbody tr.row-selected td.col-first:not(.with-select) {
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    inset 0 1px 0 color-mix(in srgb, var(--accent) 22%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* 加载顺序：从行内菜单进入时定位到的当前文件，左侧竖条 + 金色描边保证一眼可见 */
+.load-row-focus {
+  border-color: color-mix(in srgb, var(--accent) 75%, transparent) !important;
+  background: color-mix(in srgb, var(--accent) 13%, var(--card-bg)) !important;
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* 拖拽框选：半透明金框，盖在行内容之上但不拦截鼠标 */
+.marquee-box {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+/* 拖拽期间禁用文本选择，避免划出一片蓝色选字 */
+.data-table.is-marquee,
+.data-table.is-marquee tbody tr {
+  user-select: none;
+}
+
+/* ============================================================
+   搜索命中高亮
+   只用主题 token：淡金底 + 金色文字，不铺满实色，长标题也不刺眼
+   ============================================================ */
+
+.search-hit {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* ============================================================
+   标签 / 徽章
+   ============================================================ */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card-bg-soft);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.chip-map {
+  color: color-mix(in srgb, var(--ok) 88%, var(--text));
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.chip-character {
+  color: color-mix(in srgb, var(--info) 88%, var(--text));
+  border-color: color-mix(in srgb, var(--info) 30%, transparent);
+  background: color-mix(in srgb, var(--info) 12%, transparent);
+}
+
+.chip-weapon {
+  color: color-mix(in srgb, var(--warn) 90%, var(--text));
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+.chip-other {
+  color: var(--text-dim);
+}
+
+.chip-tag {
+  color: color-mix(in srgb, var(--violet) 85%, var(--text));
+  border-color: color-mix(in srgb, var(--violet) 26%, transparent);
+  background: color-mix(in srgb, var(--violet) 10%, transparent);
+}
+
+.chip-accent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: var(--accent-soft);
+}
+
+/* ---------- 二级标签单元格 ----------
+   默认只显示首个标签 + 「+N」，避免多标签把列挤爆；
+   整组可悬停/聚焦，完整列表用 portal 浮层展示 */
+
+.tag-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+  border-radius: 6px;
+  outline: none;
+  cursor: default;
+}
+
+.tag-cell > .chip {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.tag-cell:focus-visible {
+  box-shadow: var(--glow);
+}
+
+/* 「+N」计数：虚线小胶囊，弱化存在感但不与首标签抢宽度 */
+.tag-more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px dashed color-mix(in srgb, var(--violet) 34%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--violet) 7%, transparent);
+  color: color-mix(in srgb, var(--violet) 72%, var(--text-faint));
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.tag-cell:hover .tag-more,
+.tag-cell:focus-visible .tag-more {
+  color: color-mix(in srgb, var(--violet) 90%, var(--text));
+  border-color: color-mix(in srgb, var(--violet) 52%, transparent);
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+}
+
+/* 悬浮预览：挂在 body 上，fixed 定位，不被表格滚动容器裁剪 */
+.tag-pop {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 300px;
+  padding: 8px 10px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--card-bg);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    var(--shadow-lg);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  pointer-events: none;
+  animation: tag-pop-in 0.12s ease-out;
+}
+
+.tag-pop[data-placement="up"] {
+  transform: translateY(-100%);
+}
+
+.tag-pop-title {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+@keyframes tag-pop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.badge-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+}
+
+/* 禁用/停用状态：用危险色描边与淡红底，比灰色更醒目。
+   文字直接用主题危险色、描边与底色加重，避免与文字色混合后偏粉、在浅色主题下发灰 */
+.badge-off {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 58%, transparent);
+  background: color-mix(in srgb, var(--danger) 22%, transparent);
+}
+
+.badge-warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+/* 可点击的状态徽章：补足热区与悬停反馈，让“解析失败”看起来能点 */
+.badge-action {
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.badge-action:hover,
+.badge-action:focus-visible {
+  border-color: color-mix(in srgb, currentColor 62%, transparent);
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  outline: none;
+}
+
+.badge-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.badge-accent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: var(--accent-soft);
+}
+
+.badge-violet {
+  color: var(--violet);
+  border-color: color-mix(in srgb, var(--violet) 30%, transparent);
+  background: color-mix(in srgb, var(--violet) 11%, transparent);
+}
+
+/* 归属「本地」：用品牌鎏金色，和工坊的紫、状态的绿/红拉开距离，
+   暖金在牛皮纸底上最协调，也比中性灰更像一个明确的分类标识 */
+.badge-local {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+
+/* 状态点 */
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+/* 彩色图标块：颜色由 text-* 决定 */
+.tile {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+/* 说明条 */
+.note {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card-bg-soft);
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-faint);
+}
+
+.note-accent {
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: var(--accent-soft);
+  color: var(--text-dim);
+}
+
+.note-warn {
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: color-mix(in srgb, var(--warn) 88%, var(--text));
+}
+
+.note-danger {
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: color-mix(in srgb, var(--danger) 88%, var(--text));
+}
+
+/* 导航项上的数字角标：显示进行中的下载数量 */
+.nav-badge {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+  color: var(--accent-contrast);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* 顶栏横向布局：角标贴右上角，避免撑开导航项宽度 */
+.nav-badge--top {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 9px;
+  transform: translate(30%, -30%);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+/* ============================================================
+   下载飞入动效
+   小球：主题金实底 + 白色图标 + 外发光，浅色背景上也能一眼看到；
+        挂在 body 上用 fixed 定位，表格 / 面板的滚动容器裁不到它
+   ============================================================ */
+
+.download-flight {
+  position: fixed;
+  z-index: 90;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 999px;
+  /* 主题金渐变：底部压深一档，保持玻璃质感的立体感而不是纯色块 */
+  background: linear-gradient(
+    170deg,
+    var(--accent-hi) 0%,
+    var(--accent) 62%,
+    var(--accent-deep) 100%
+  );
+  color: var(--accent-contrast);
+  pointer-events: none;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 62%, transparent),
+    inset 0 -1px 1px color-mix(in srgb, #000 18%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--accent-deep) 55%, transparent),
+    0 6px 16px -4px color-mix(in srgb, var(--accent) 72%, transparent),
+    0 0 18px 2px color-mix(in srgb, var(--accent) 38%, transparent);
+  will-change: transform, opacity;
+}
+
+/* 外圈光晕：跟着小球跑，像被抛出的发光体，比单纯描边更容易被注意到 */
+.download-flight::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--accent-hi) 55%, transparent);
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--accent) 26%, transparent) 0%,
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+/* 彗尾残影：比主球小、淡，沿同一弧线滞后跟随，把轨迹画出来 */
+.download-flight__tail {
+  position: fixed;
+  z-index: 89;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle at 50% 45%,
+    color-mix(in srgb, var(--accent-hi) 88%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 42%, transparent) 62%,
+    transparent 76%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+/* 落点高亮：导航项亮一下并向外扩散一圈，让用户知道任务飞到哪儿了 */
+.nav-flash {
+  animation: nav-flash 0.7s ease-out;
+}
+
+@keyframes nav-flash {
+  0% {
+    background: color-mix(in srgb, var(--accent) 42%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent),
+      0 0 0 0 color-mix(in srgb, var(--accent) 52%, transparent);
+  }
+  45% {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+      0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 1px transparent,
+      0 0 0 0 transparent;
+  }
+}
+
+/* 落点上的角标也跟着弹一下，强调「任务已进来」 */
+.nav-flash .nav-badge {
+  animation: nav-badge-pop 0.62s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes nav-badge-pop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.42);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* 顶栏布局下角标本身带 translate，弹跳要保留它 */
+.nav-flash .nav-badge--top {
+  animation-name: nav-badge-pop-top;
+}
+
+@keyframes nav-badge-pop-top {
+  0% {
+    transform: translate(30%, -30%) scale(1);
+  }
+  38% {
+    transform: translate(30%, -30%) scale(1.42);
+  }
+  100% {
+    transform: translate(30%, -30%) scale(1);
+  }
+}
+
+/* 细进度条 */
+.progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-faint) 20%, transparent);
+}
+
+.progress > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hi));
+  transition: width 0.24s ease;
+}
+
+/* ============================================================
+   下载动效
+   按钮内的进度填充 + 扫光，让「已加入队列 / 下载中」有明确的视觉反馈
+   ============================================================ */
+
+/* 下载中的容器：相对定位，供进度填充与扫光叠层使用 */
+.download-action {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* 进度填充：半透明主题色铺底，宽度随 progress 变化 */
+.download-action__fill {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  transition: width 0.35s ease;
+}
+
+/* 扫光：一条斜向高光不断划过，表示下载进行中 */
+@keyframes download-sweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.download-action__shine {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: -1;
+  width: 45%;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    color-mix(in srgb, var(--text-strong, #fff) 26%, transparent) 50%,
+    transparent 100%
+  );
+  animation: download-sweep 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* 排队中：呼吸光，表示任务已被接收但还没开始传输 */
+@keyframes download-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+}
+
+.download-action--pending {
+  animation: download-breathe 1.8s ease-in-out infinite;
+}
+
+/* 下载完成后的一次性确认闪动 */
+@keyframes download-done-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--ok) 34%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.download-action--done {
+  animation: download-done-flash 0.75s ease-out;
+}
+
+/* 卡片左上角的下载指示：环形旋转图标 + 半透明底 */
+.download-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: color-mix(in srgb, var(--card-bg) 82%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 卡片底部的细进度条：卡片内的下载进度，不遮挡标题 */
+.download-badge-bar {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.download-badge-bar > i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hi));
+  transition: width 0.35s ease;
+}
+
+/* 侧栏型可选列表（工坊分类、排序） */
+.list-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.list-nav > button {
+  padding: 5px 9px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.list-nav > button:hover {
+  background: var(--card-bg-soft);
+  color: var(--text);
+}
+
+.list-nav > button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ============================================================
+   数据表格：仅表体滚动，表头粘性固定
+   ============================================================ */
+
+.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  /* 固定布局：列宽严格按 colgroup 分配，窗口变窄时只压缩文件名列，
+     不会像 auto 布局那样把内容挤到换行，也不会撑出横向滚动条 */
+  table-layout: fixed;
+}
+
+.data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 36px;
+  padding: 0 8px;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  background: var(--inset-2);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(var(--blur));
+  -webkit-backdrop-filter: blur(var(--blur));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.data-table tbody td {
+  height: 46px;
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+/* 行内操作按钮：表格里要更紧凑，否则两枚按钮会把操作列撑爆 */
+.data-table .btn-xs {
+  padding-inline: 7px;
+  gap: 4px;
+}
+
+.data-table .btn-square.btn-xs {
+  width: 26px;
+  padding-inline: 0;
+}
+
+.data-table tbody tr {
+  transition: background-color 0.12s ease;
+}
+
+.data-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.data-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  /* 大小/数量必须单行，否则 4.5MB 会被拆成两行把行高撑高 */
+  white-space: nowrap;
+}
+
+.skeleton {
+  display: block;
+  height: 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-faint) 22%, transparent);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+} /* @layer components 结束 */
+
+/* ============================================================
+   动效：只保留入场淡入，不做花哨循环
+   ============================================================ */
+
+@keyframes glass-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes toast-timer {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.animate-glass-in {
+  animation: glass-in 0.18s ease-out both;
+}
+
+.animate-toast-in {
+  animation: toast-in 0.18s ease-out both;
+}
+
+/* 不确定态进度条：总数未知时来回滑动，避免看起来"卡住" */
+@keyframes progress-indeterminate {
+  0% {
+    left: 0;
+    width: 28%;
+  }
+  50% {
+    left: 40%;
+    width: 42%;
+  }
+  100% {
+    left: 100%;
+    width: 12%;
+  }
+}
+
+.animate-progress-indeterminate {
+  width: 28%;
+  animation: progress-indeterminate 1.25s ease-in-out infinite;
+  transition: none;
+}

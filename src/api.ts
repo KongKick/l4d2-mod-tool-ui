@@ -1,0 +1,999 @@
+// Java 后端 API 封装：地址 + 统一响应体处理
+export const API_BASE = "http://127.0.0.1:8091";
+
+// 对应 net.kick.bis.api.response.Response
+export interface ApiResult<T> {
+  code: string; // "0000" = 成功
+  info: string;
+  data: T | null;
+}
+
+export class ApiError extends Error {}
+
+export async function apiGet<T>(path: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`);
+  const result: ApiResult<T> = await res.json();
+  if (result.code !== "0000") throw new ApiError(result.info);
+  return result.data as T;
+}
+
+export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const result: ApiResult<T> = await res.json();
+  if (result.code !== "0000") throw new ApiError(result.info);
+  return result.data as T;
+}
+
+export interface AppConfig {
+  addonDir: string | null;
+  /** 回收站自动清理保留天数：0 表示永不自动清理 */
+  recycleRetentionDays?: number;
+}
+
+/** 数据目录模式：default 默认 / portable 便携 / custom 自定义 / legacy 旧版 */
+export type DataDirMode = "default" | "portable" | "custom" | "legacy";
+
+/** 数据目录状态：设置页展示与切换请求的返回值 */
+export interface DataDirStatus {
+  dataDir: string;
+  databaseFile: string;
+  snapshotDir: string;
+  recycleDir: string;
+  logDir: string;
+  mode: DataDirMode;
+  portable: boolean;
+  defaultDir: string;
+  portableDir: string;
+  portableAvailable: boolean;
+  pendingDir: string | null;
+  warning: string | null;
+  databaseBytes: number;
+  snapshotBytes: number;
+  recycleBytes: number;
+}
+
+export function getDataDirStatus(): Promise<DataDirStatus> {
+  return apiGet<DataDirStatus>("/api/v1/dataDir");
+}
+
+/** 登记切换请求：重启后迁移数据并切换；path 留空表示恢复默认目录 */
+export function changeDataDir(path: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/dataDir/change", { path });
+}
+
+export function cancelDataDirChange(): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/dataDir/cancel", {});
+}
+
+// ==================== 数据清理 ====================
+
+/** 可清理类别：新增类型只加值，后端枚举同步扩展 */
+export type MaintenanceCategoryKey =
+  | "db_logical_deleted"
+  | "download_temp"
+  | "snapshot_temp"
+  | "recycle_bin";
+
+export interface MaintenanceCategory {
+  key: MaintenanceCategoryKey;
+  label: string;
+  description: string;
+  count: number;
+  bytes: number;
+  cleanable: boolean;
+  /** 示例条目名称，最多几条 */
+  samples: string[];
+}
+
+export interface MaintenanceScanResult {
+  categories: MaintenanceCategory[];
+  totalBytes: number;
+  totalCount: number;
+}
+
+export interface MaintenanceCleanResult {
+  removedCount: number;
+  freedBytes: number;
+  cleanedCategories: string[];
+  failures: string[];
+}
+
+/** 扫描可清理的残留；只读，不修改数据 */
+export function scanMaintenance(): Promise<MaintenanceScanResult> {
+  return apiGet<MaintenanceScanResult>("/api/v1/maintenance/scan");
+}
+
+/** 按类别清理；返回逐类结果，失败的类别在 failures 中 */
+export function cleanMaintenance(categories: MaintenanceCategoryKey[]): Promise<MaintenanceCleanResult> {
+  return apiPost<MaintenanceCleanResult>("/api/v1/maintenance/clean", { categories });
+}
+
+export interface ModInfo {
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  enabled: boolean;
+  /** 是否禁用：由后端按文件所在目录写入 mod_meta.disabled，与 enabled 互为反值 */
+  disabled: boolean;
+  location: "root" | "disabled" | "workshop";
+  lastModified: number;
+  vpkVersion: number; // 0 = 解析失败
+  fileCount: number; // -1 = 解析失败
+  primaryTag: string; // 一级标签：地图/人物/武器/其他
+  secondaryTags: string[]; // 二级标签：角色名/武器类型/战役名
+  hidden: boolean; // 是否隐藏：仅折叠列表，不影响游戏加载
+  title: string; // addoninfo 中的 Mod 名称
+  author: string;
+  version: string;
+  desc: string;
+  /** VPK 解析失败原因；解析成功或未解析时为 null */
+  parseError: string | null;
+}
+
+/** 地图章节：与后端 ModChapterDTO 字段一致 */
+export interface ModChapter {
+  code: string;
+  title: string;
+  modes: string[];
+}
+
+/** Mod 详情：列表字段 + 预览图与地图信息 */
+export interface ModDetail extends ModInfo {
+  /** 预览图 data URL；没有可用图片时为 null */
+  previewImage: string | null;  /** 地图战役名（多个用 " / " 分隔）；非地图为 null */
+  campaign: string | null;
+  /** 地图章节；非地图为空数组 */
+  chapters: ModChapter[];
+  /** 创意工坊页面链接；没有时为 null */
+  workshopUrl: string | null;
+  /** VPK 解析失败原因；解析成功或未解析时为 null */
+  parseError: string | null;
+}
+
+export function getModDetail(fileName: string): Promise<ModDetail> {
+  return apiGet<ModDetail>(`/api/v1/mods/detail?fileName=${encodeURIComponent(fileName)}`);
+}
+
+/** 扫描时检测到的外部改名：文件身份不变但文件名变了 */
+export interface ModRenameNotice {
+  oldFileName: string;
+  newFileName: string;
+  migrated: boolean;
+}
+
+/** 取走并清空改名提示；取走即清空，不会重复提示 */
+export function getModRenameNotices(): Promise<ModRenameNotice[]> {
+  return apiGet<ModRenameNotice[]>("/api/v1/mods/rename-notices");
+}
+
+/** addonlist.txt 当前状态：条目顺序即游戏加载顺序 */
+export interface ModLoadOrder {
+  exists: boolean;
+  order: string[];
+}
+
+export function getModLoadOrder(): Promise<ModLoadOrder> {
+  return apiGet<ModLoadOrder>("/api/v1/mods/load-order");
+}
+
+export function saveModLoadOrder(fileNames: string[]): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/mods/load-order", { fileNames });
+}
+
+export interface BatchOpResult {
+  fileName: string;
+  status: "success" | "failed";
+  message: string;
+}
+
+export function batchOps(
+  action: "enable" | "disable",
+  fileNames: string[],
+): Promise<BatchOpResult[]> {
+  return apiPost<BatchOpResult[]>("/api/v1/mods/batch", { action, fileNames });
+}
+
+/** 将创意工坊目录中的 Mod 转移到 addons 根目录（转移后即启用） */
+export function transferMod(fileName: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/mods/transfer", { fileName });
+}
+
+/** 重命名 Mod 文件：后端同步标签索引与 addonlist 条目，工坊文件会被拒绝 */
+export function renameMod(fileName: string, newFileName: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/mods/rename", { fileName, newFileName });
+}
+
+/** 隐藏/取消隐藏：只写本地索引，不改文件名，不影响游戏加载 */
+export function setModHidden(fileName: string, hidden: boolean): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/mods/hidden", { fileName, hidden });
+}
+
+/** 删除 Mod：移入回收站，可在回收站恢复 */
+export function deleteMod(fileName: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/mods/delete", { fileName });
+}
+
+// ==================== 回收站 ====================
+
+export type RecycleKind = "mod" | "snapshot" | "backup";
+export type RecycleConflictStrategy = "skip" | "overwrite" | "rename";
+
+/** 回收站条目 */
+export interface RecycleItem {
+  id: string;
+  kind: RecycleKind;
+  title: string;
+  originalName: string;
+  originalPath: string;
+  originalLocation: string | null;
+  originalRoot: string | null;
+  sizeBytes: number;
+  fileCount: number;
+  payloadDir: string;
+  deletedAt: string;
+  corrupt?: boolean;
+  error?: string | null;
+}
+
+export interface RecycleRestorePlanItem {
+  id: string;
+  kind: RecycleKind;
+  title: string;
+  targetPath: string | null;
+  conflict: boolean;
+  restorable: boolean;
+  detail: string | null;
+}
+
+export interface RecycleRestorePlan {
+  items: RecycleRestorePlanItem[];
+  targetRoot: string | null;
+  hasConflict: boolean;
+  restorableCount: number;
+  conflictCount: number;
+  blockedCount: number;
+}
+
+export interface RecycleRestoreResult {
+  restored: number;
+  skipped: number;
+  failed: number;
+  messages: string[];
+}
+
+export function listRecycle(kind?: RecycleKind): Promise<RecycleItem[]> {
+  const query = kind ? `?kind=${kind}` : "";
+  return apiGet<RecycleItem[]>(`/api/v1/recycle${query}`);
+}
+
+/** 恢复预检：只计算目标位置与冲突，不改动磁盘 */
+export function planRecycleRestore(
+  ids: string[],
+  targetRoot?: string | null,
+): Promise<RecycleRestorePlan> {
+  return apiPost<RecycleRestorePlan>("/api/v1/recycle/plan", { ids, targetRoot: targetRoot ?? null });
+}
+
+export function restoreRecycle(
+  ids: string[],
+  strategy: RecycleConflictStrategy,
+  targetRoot?: string | null,
+): Promise<RecycleRestoreResult> {
+  return apiPost<RecycleRestoreResult>("/api/v1/recycle/restore", {
+    ids,
+    targetRoot: targetRoot ?? null,
+    strategy,
+  });
+}
+
+/** 彻底删除：不可恢复 */
+export function purgeRecycle(ids: string[]): Promise<number> {
+  return apiPost<number>("/api/v1/recycle/purge", { ids });
+}
+
+export function emptyRecycle(): Promise<number> {
+  return apiPost<number>("/api/v1/recycle/empty", {});
+}
+
+/** 保存回收站自动清理保留天数；0 表示永不清理 */
+export function saveRecycleRetention(days: number): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/toolConfig/recycleRetention", { days });
+}
+
+export function setTags(
+  fileName: string,
+  primaryTag: string,
+  secondaryTags: string[],
+): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/mods/tags", { fileName, primaryTag, secondaryTags });
+}
+
+/** 导出 ZIP 结果：输出路径与写入统计 */
+export interface ExportZipResult {
+  outputPath: string;
+  totalFiles: number;
+  exportedFiles: number;
+}
+
+/** 导出 ZIP 进度：字段与后端 ModExportProgress 一致 */
+export interface ModExportProgress {
+  stage: "preparing" | "packing" | "done" | "failed";
+  message: string;
+  current: number;
+  total: number;
+  percent: number;
+  processedBytes: number;
+  totalBytes: number;
+  currentFile: string | null;
+  error: string | null;
+}
+
+/** 导出进度 SSE 端点 */
+export const EXPORT_ZIP_STREAM_URL = `${API_BASE}/api/v1/mods/export-zip/stream`;
+
+/** 把选中的 Mod 打包为 ZIP；includeExtra 附带预览图与 .meta，renameToTitle 按标题重命名 */
+export function exportZip(
+  fileNames: string[],
+  outputPath: string,
+  includeExtra: boolean,
+  renameToTitle: boolean,
+): Promise<ExportZipResult> {
+  return apiPost<ExportZipResult>("/api/v1/mods/export-zip", {
+    fileNames,
+    outputPath,
+    includeExtra,
+    renameToTitle,
+  });
+}
+
+/** 移动 Mod 文件的汇总结果 */
+export interface MoveModsResult {
+  successCount: number;
+  failCount: number;
+  errors: string[];
+}
+
+/** 把选中的 Mod 移到指定目录（移出 addons，游戏不再加载） */
+export function moveMods(fileNames: string[], targetDir: string): Promise<MoveModsResult> {
+  return apiPost<MoveModsResult>("/api/v1/mods/move", { fileNames, targetDir });
+}
+
+export interface ModImportResult {
+  source: string;
+  fileName: string;
+  status: "imported" | "skipped" | "failed";
+  message: string;
+}
+
+export function importMods(paths: string[]): Promise<ModImportResult[]> {
+  return apiPost<ModImportResult[]>("/api/v1/mods/import", { paths });
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  return Math.max(1, Math.round(bytes / 1024)) + " KB";
+}
+
+// ==================== 快照 ====================
+
+export type SnapshotType = "filename" | "full";
+
+export interface SnapshotSummary {
+  id: string;
+  name: string;
+  type: SnapshotType;
+  createdAt: string;
+  sourceRoot: string;
+  itemCount: number;
+  totalBytes: number;
+  directory: string;
+  hasAddonList: boolean;
+  corrupt?: boolean;
+  error?: string;
+}
+
+export interface SnapshotRestoreAction {
+  kind: "enable" | "disable" | "restore" | "skip" | "missing";
+  modName: string;
+  fileName: string;
+  detail: string;
+  sizeBytes: number;
+}
+
+export interface SnapshotRestorePlan {
+  snapshotId: string;
+  type: SnapshotType;
+  actions: SnapshotRestoreAction[];
+  blockers: string[];
+  warnings: string[];
+  executable: boolean;
+  enableCount: number;
+  disableCount: number;
+  restoreCount: number;
+  skipCount: number;
+  missingCount: number;
+}
+
+export interface SnapshotRestoreResult {
+  snapshotId: string;
+  enabled: number;
+  disabled: number;
+  restored: number;
+  missing: number;
+  messages: string[];
+}
+
+export function listSnapshots(): Promise<SnapshotSummary[]> {
+  return apiGet<SnapshotSummary[]>("/api/v1/snapshots");
+}
+
+export function createSnapshot(name: string, type: SnapshotType): Promise<SnapshotSummary> {
+  return apiPost<SnapshotSummary>("/api/v1/snapshots", { name, type });
+}
+
+/** 快照创建进度：与后端 SnapshotProgress 字段一致 */
+export interface SnapshotProgress {
+  stage: "planned" | "preparing" | "collecting" | "packing" | "writing" | "done" | "failed";
+  message: string;
+  current: number;
+  total: number;
+  percent: number;
+  processedBytes: number;
+  totalBytes: number;
+  error?: string | null;
+}
+
+/** 快照进度 SSE 端点 */
+export const SNAPSHOT_STREAM_URL = `${API_BASE}/api/v1/snapshots/stream`;
+
+export function renameSnapshot(id: string, name: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/snapshots/rename", { id, name });
+}
+
+export function deleteSnapshot(id: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/snapshots/delete", { id });
+}
+
+export function getRestorePlan(id: string): Promise<SnapshotRestorePlan> {
+  return apiGet<SnapshotRestorePlan>(`/api/v1/snapshots/${id}/plan`);
+}
+
+export function restoreSnapshot(id: string): Promise<SnapshotRestoreResult> {
+  return apiPost<SnapshotRestoreResult>(`/api/v1/snapshots/${id}/restore`, {});
+}
+
+/** 在系统文件管理器中打开快照根目录 */
+export function openSnapshotDirectory(): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/snapshots/openDirectory", {});
+}
+
+// ==================== 服务器 ====================
+
+export interface SavedServer {
+  id: string;
+  name: string;
+  address: string;
+  weight: number;
+}
+
+export interface RecentServer {
+  name: string;
+  address: string;
+  lastConnectedAt: number;
+}
+
+export interface ServerStorage {
+  servers: SavedServer[];
+  recent: RecentServer[];
+}
+
+export interface ServerStatus {
+  address: string;
+  online: boolean;
+  name: string;
+  map: string;
+  players: number;
+  maxPlayers: number;
+  pingMs: number;
+  error?: string;
+}
+
+/** 服务器配置批量导入的统计结果 */
+export interface ServerImportResult {
+  /** 新增条数 */
+  imported: number;
+  /** 覆盖更新条数 */
+  updated: number;
+  /** 跳过条数 */
+  skipped: number;
+  /** 失败条数 */
+  failed: number;
+  /** 失败原因（中文），成功时为空列表 */
+  messages: string[];
+}
+
+export function getServers(): Promise<ServerStorage> {
+  return apiGet<ServerStorage>("/api/v1/servers");
+}
+
+export function saveServer(server: Partial<SavedServer>): Promise<SavedServer> {
+  return apiPost<SavedServer>("/api/v1/servers", server);
+}
+
+export function deleteServer(id: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/servers/delete", { id });
+}
+
+export function joinServer(name: string, address: string): Promise<RecentServer> {
+  return apiPost<RecentServer>("/api/v1/servers/join", { name, address });
+}
+
+export function getServerStatus(address: string): Promise<ServerStatus> {
+  return apiGet<ServerStatus>(`/api/v1/servers/status?address=${encodeURIComponent(address)}`);
+}
+
+/** 导出收藏为 JSON 文本，供「复制配置」写入剪贴板 */
+export function exportServerConfig(): Promise<string> {
+  return apiGet<string>("/api/v1/servers/config");
+}
+
+/** 把收藏导出为本地 JSON 文件，返回写入的绝对路径 */
+export function exportServerConfigFile(path: string): Promise<string> {
+  return apiPost<string>("/api/v1/servers/config/export", { path });
+}
+
+/** 粘贴导入：把 JSON 文本交给后端批量写入收藏 */
+export function importServerConfigText(json: string): Promise<ServerImportResult> {
+  return apiPost<ServerImportResult>("/api/v1/servers/config/import-text", { json });
+}
+
+/** 文件导入：读取本地 JSON 文件并批量写入收藏 */
+export function importServerConfigFile(path: string): Promise<ServerImportResult> {
+  return apiPost<ServerImportResult>("/api/v1/servers/config/import-file", { path });
+}
+
+// ==================== 冲突检测 ====================
+
+export interface ConflictVpk {
+  name: string;
+  path: string;
+  title: string;
+  location: "root" | "workshop";
+}
+
+export interface ConflictGroup {
+  vpkFiles: ConflictVpk[];
+  files: string[];
+  fileCount: number;
+  filesTruncated: boolean;
+  severity: "critical" | "warning" | "info";
+}
+
+export interface ConflictResult {
+  totalConflicts: number;
+  scannedVpks: number;
+  conflictGroups: ConflictGroup[];
+}
+
+export function getConflicts(): Promise<ConflictResult> {
+  return apiGet<ConflictResult>("/api/v1/conflicts");
+}
+
+// ==================== 创意工坊 ====================
+
+export interface WorkshopItem {
+  publishedFileId: string;
+  title: string;
+  filename: string;
+  fileSize: number;
+  fileUrl: string;
+  previewUrl: string;
+  creator: string;
+  description: string;
+  fileType: number; // 2 = 合集
+  downloadable: boolean;
+}
+
+export interface WorkshopGroup {
+  rootId: string;
+  main: WorkshopItem;
+  items: WorkshopItem[];
+  downloadableCount: number;
+}
+
+export interface WorkshopParseResult {
+  groups: WorkshopGroup[];
+}
+
+export function parseWorkshop(input: string): Promise<WorkshopParseResult> {
+  return apiPost<WorkshopParseResult>("/api/v1/workshop/parse", { input });
+}
+
+export function downloadWorkshopItems(items: WorkshopItem[]): Promise<string[]> {
+  return apiPost<string[]>("/api/v1/workshop/download", { items });
+}
+
+export interface WorkshopListItem {
+  publishedFileId: string;
+  title: string;
+  previewUrl: string;
+  creator: string;
+  fileType: number;
+  views: number;
+  subscriptions: number;
+  favorited: number;
+  tags: string[];
+}
+
+export interface WorkshopListResult {
+  items: WorkshopListItem[];
+  total: number;
+}
+
+export interface WorkshopDetailView {
+  rootId: string;
+  main: WorkshopItem;
+  items: WorkshopItem[];
+  downloadableCount: number;
+  previews: string[];
+  tags: string[];
+}
+
+export interface WorkshopListParams {
+  page: number;
+  q?: string;
+  sort?: string;
+  filetype?: string;
+  tags?: string[];
+}
+
+export function listWorkshop(params: WorkshopListParams): Promise<WorkshopListResult> {
+  const search = new URLSearchParams();
+  search.set("page", String(params.page));
+  if (params.q) search.set("q", params.q);
+  if (params.sort) search.set("sort", params.sort);
+  if (params.filetype) search.set("filetype", params.filetype);
+  if (params.tags && params.tags.length > 0) search.set("tags", params.tags.join(","));
+  return apiGet<WorkshopListResult>(`/api/v1/workshop/list?${search.toString()}`);
+}
+
+export function getWorkshopDetail(id: string): Promise<WorkshopDetailView> {
+  return apiGet<WorkshopDetailView>(`/api/v1/workshop/detail?id=${encodeURIComponent(id)}`);
+}
+
+// ==================== 下载管理（公共模块） ====================
+
+/** 下载来源：工坊 / 直链 / 其他，后续新增来源只加值不改结构 */
+export type DownloadSource = "workshop" | "direct" | "other";
+
+export type DownloadTaskStatus = "pending" | "downloading" | "completed" | "failed" | "cancelled";
+
+export interface DownloadTask {
+  id: string;
+  source: DownloadSource;
+  sourceId: string;
+  title: string;
+  filename: string;
+  filePath: string;
+  /** 文件是否已被删除（含移入回收站） */
+  fileDeleted?: boolean;
+  status: DownloadTaskStatus;
+  progress: number;
+  totalBytes: number;
+  downloadedBytes: number;
+  speedBytesPerSec: number;
+  error?: string;
+  createdAt: string;
+}
+
+/** 删除时定位到的候选文件 */
+export interface DownloadDeleteCandidate {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  /** 命中方式：记录路径 / 同名文件 / 身份指纹 / 来源匹配 */
+  reason: string;
+  confident: boolean;
+}
+
+export interface DownloadDeleteResult {
+  deleted: boolean;
+  needChoose: boolean;
+  candidates: DownloadDeleteCandidate[];
+  message: string;
+}
+
+/**
+ * 删除任务对应的磁盘文件。
+ *
+ * @param taskId       任务 ID
+ * @param path         用户在候选列表中选择的路径；不传表示自动定位
+ * @param removeRecord 文件删除后是否同时移除任务记录
+ */
+export function deleteDownloadFile(
+  taskId: string,
+  path: string | null,
+  removeRecord: boolean,
+): Promise<DownloadDeleteResult> {
+  return apiPost<DownloadDeleteResult>("/api/v1/downloads/delete", { taskId, path, removeRecord });
+}
+
+/**
+ * 只移除任务记录，不删除磁盘文件。
+ *
+ * <p>用于「文件已删除」或失败 / 已取消的任务：没有可删文件，只需把记录从列表里清掉。
+ */
+export function removeDownloadRecord(taskId: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/downloads/remove", { taskId });
+}
+
+/** 下载进度 SSE 端点 */export const DOWNLOAD_STREAM_URL = `${API_BASE}/api/v1/downloads/stream`;
+
+/** 全部下载任务（库中历史 + 当前运行中） */
+export function getDownloadTasks(): Promise<DownloadTask[]> {
+  return apiGet<DownloadTask[]>("/api/v1/downloads");
+}
+
+export function cancelDownloadTask(taskId: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/downloads/cancel", { taskId });
+}
+
+/** 清理已完成 / 失败 / 已取消的任务，返回清理条数 */
+export function clearFinishedDownloads(): Promise<number> {
+  return apiPost<number>("/api/v1/downloads/clear-finished", {});
+}
+
+/**
+ * 重试失败 / 已取消的任务。
+ *
+ * <p>不续传：后端按原下载地址新建任务从 0 开始，旧记录会被移除，返回新任务 ID。
+ */
+export function retryDownloadTask(taskId: string): Promise<string> {
+  return apiPost<string>("/api/v1/downloads/retry", { taskId });
+}
+
+// ==================== 工具箱：VPK ====================
+
+export interface VpkUnpackResult {
+  sourcePath: string;
+  outputDir: string;
+  totalFiles: number;
+  extractedFiles: number;
+  skippedFiles: number;
+}
+
+export interface VpkPackResult {
+  sourceDir: string;
+  outputPath: string;
+  totalFiles: number;
+  packedFiles: number;
+}
+
+export function unpackVpk(vpkPath: string, targetRoot: string): Promise<VpkUnpackResult> {
+  return apiPost<VpkUnpackResult>("/api/v1/tools/vpk/unpack", { vpkPath, targetRoot });
+}
+
+export function packVpk(
+  sourceDir: string,
+  outputDir: string,
+  outputName?: string,
+): Promise<VpkPackResult> {
+  return apiPost<VpkPackResult>("/api/v1/tools/vpk/pack", { sourceDir, outputDir, outputName });
+}
+
+export interface ModelStat {
+  path: string;
+  vvdPath: string;
+  vtxPath: string;
+  vertices: number;
+  triangles: number;
+  message: string | null;
+}
+
+export interface ModModelStats {
+  fileName: string;
+  filePath: string;
+  title: string;
+  location: string;
+  modelCount: number;
+  totalVertices: number;
+  totalTriangles: number;
+  models: ModelStat[];
+  message: string | null;
+}
+
+export interface ModelStatsResult {
+  totalMods: number;
+  totalModels: number;
+  totalVertices: number;
+  totalTriangles: number;
+  durationMs: number;
+  items: ModModelStats[];
+}
+
+export function scanModelStats(): Promise<ModelStatsResult> {
+  return apiGet<ModelStatsResult>("/api/v1/tools/model-stats/scan");
+}
+
+export interface SprayPreview {
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface SprayExportResult {
+  outputDir: string;
+  fileName: string;
+  vtfPath: string;
+  vmtPath: string;
+}
+
+export interface SprayInstallResult {
+  packageName: string;
+  outputPath: string;
+  totalFiles: number;
+  packedFiles: number;
+}
+
+export function previewSpray(path: string): Promise<SprayPreview> {
+  return apiPost<SprayPreview>("/api/v1/tools/spray/preview", { path });
+}
+
+export function exportSpray(
+  sourcePath: string,
+  size: number,
+  name: string,
+  targetDir: string,
+): Promise<SprayExportResult> {
+  return apiPost<SprayExportResult>("/api/v1/tools/spray/export", {
+    sourcePath,
+    size,
+    name,
+    targetDir,
+  });
+}
+
+export function installSpray(
+  sourcePath: string,
+  size: number,
+  name: string,
+  packageName: string,
+): Promise<SprayInstallResult> {
+  return apiPost<SprayInstallResult>("/api/v1/tools/spray/install", {
+    sourcePath,
+    size,
+    name,
+    packageName,
+  });
+}
+
+// ==================== 崩溃转储 ====================
+
+export interface MinidumpSystem {
+  processorArchitecture: number;
+  architecture: string;
+  numberOfProcessors: number;
+  majorVersion: number;
+  minorVersion: number;
+  buildNumber: number;
+  platformId: number;
+  osVersion: string;
+}
+
+export interface MinidumpException {
+  threadId: number;
+  code: number;
+  codeName: string;
+  flags: number;
+  address: number;
+  moduleName: string | null;
+  moduleOffset: number;
+  parameters: number[];
+}
+
+export interface MinidumpThread {
+  threadId: number;
+  suspendCount: number;
+  priorityClass: number;
+  priority: number;
+  teb: number;
+  stackStart: number;
+  stackSize: number;
+}
+
+export interface MinidumpModule {
+  baseAddress: number;
+  size: number;
+  timeDateStamp: number;
+  name: string;
+  version: string | null;
+}
+
+export interface MinidumpMemoryRange {
+  start: number;
+  size: number;
+}
+
+export interface MinidumpRawStream {
+  type: number;
+  name: string;
+  size: number;
+  rva: number;
+}
+
+export interface MinidumpResult {
+  fileName: string;
+  fileSize: number;
+  valid: boolean;
+  signature: string;
+  version: number;
+  streamCount: number;
+  timeDateStamp: number;
+  system: MinidumpSystem | null;
+  exception: MinidumpException | null;
+  threads: MinidumpThread[];
+  modules: MinidumpModule[];
+  memoryRanges: MinidumpMemoryRange[];
+  rawStreams: MinidumpRawStream[];
+  warnings: string[];
+}
+
+export function parseMinidump(path: string): Promise<MinidumpResult> {
+  return apiPost<MinidumpResult>("/api/v1/tools/minidump/parse", { path });
+}
+
+// ==================== 问题 Mod 查找 ====================
+
+export interface ProblemScanItem {
+  name: string;
+  path: string;
+  size: number | null;
+  lastModified: number | null;
+  title: string;
+  primaryTag: string;
+  secondaryTags: string[];
+}
+
+export interface ProblemScanSession {
+  active: boolean;
+  status: "none" | "active" | "found" | "restored";
+  rootDir: string;
+  round: number;
+  originalEnabled: ProblemScanItem[];
+  currentCandidates: ProblemScanItem[];
+  currentDisabled: ProblemScanItem[];
+  currentEnabled: ProblemScanItem[];
+  appliedDisabled: ProblemScanItem[];
+  suspiciousMod: ProblemScanItem | null;
+  startedAt: string;
+  updatedAt: string;
+  message: string | null;
+}
+
+export function getProblemScanSession(): Promise<ProblemScanSession> {
+  return apiGet<ProblemScanSession>("/api/v1/tools/problem-scan/session");
+}
+
+export function startProblemScan(): Promise<ProblemScanSession> {
+  return apiPost<ProblemScanSession>("/api/v1/tools/problem-scan/start", {});
+}
+
+export function submitProblemScan(
+  result: "still_exists" | "gone",
+): Promise<ProblemScanSession> {
+  return apiPost<ProblemScanSession>("/api/v1/tools/problem-scan/submit", { result });
+}
+
+export function restoreProblemScan(): Promise<ProblemScanSession> {
+  return apiPost<ProblemScanSession>("/api/v1/tools/problem-scan/restore", {});
+}
+
+export function launchL4D2(): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/tools/problem-scan/launch", {});
+}

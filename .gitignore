@@ -1,0 +1,35 @@
+# 依赖
+node_modules
+.pnpm-store
+
+# 构建产物
+dist
+dist-ssr
+*.local
+
+# Rust / Tauri 编译缓存
+src-tauri/target
+src-tauri/gen/schemas
+
+# 随包携带的后端可执行文件与运行库（由后端工程构建产生，不入库）
+src-tauri/resources/backend
+
+# 日志
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# 编辑器
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

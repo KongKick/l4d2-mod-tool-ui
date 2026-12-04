@@ -1,0 +1,1054 @@
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  DOWNLOAD_STREAM_URL,
+  downloadWorkshopItems,
+  getDownloadTasks,
+  getWorkshopDetail,
+  listWorkshop,
+  parseWorkshop,
+  type DownloadTask,
+  type DownloadTaskStatus,
+  type WorkshopDetailView,
+  type WorkshopGroup,
+  type WorkshopItem,
+  type WorkshopListItem,
+} from "../api";
+import { Icon, type IconName } from "./Icon";
+import { GlassButton } from "./GlassButton";
+import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
+import { cx } from "../lib/cx";
+import { flyToDownloads } from "../lib/downloadFlight";
+
+/** 没有点击坐标时的兜底起点：内容区中上方，避免动效完全丢失 */
+function fallbackOrigin(): DOMRect {
+  return new DOMRect(window.innerWidth * 0.55, window.innerHeight * 0.3, 0, 0);
+}
+
+interface Props {
+  onNotify: (msg: string) => void;
+  onDownloaded?: () => void;
+  /** 打开「下载管理」页：下载任务已从工坊拆到公共模块 */
+  onOpenDownloads?: () => void;
+  /** 从 Mod 列表“跳转工坊”传入的工坊 ID，打开后自动展示详情 */
+  focusId?: string | null;
+  /** 详情已触发，通知外部清空 focusId，保证再次点击同一项仍能打开 */
+  onFocusHandled?: () => void;
+}
+
+const SORTS = [
+  { value: "trend", label: "近期热门" },
+  { value: "recent", label: "最新" },
+  { value: "top", label: "评分最高" },
+  { value: "subs", label: "订阅最多" },
+];
+
+const TAG_CATEGORIES: { name: string; children: { name: string; tag: string }[] }[] = [
+  {
+    name: "幸存者",
+    children: [
+      { name: "Bill", tag: "Bill" },
+      { name: "Francis", tag: "Francis" },
+      { name: "Louis", tag: "Louis" },
+      { name: "Zoey", tag: "Zoey" },
+      { name: "Coach", tag: "Coach" },
+      { name: "Ellis", tag: "Ellis" },
+      { name: "Nick", tag: "Nick" },
+      { name: "Rochelle", tag: "Rochelle" },
+    ],
+  },
+  {
+    name: "感染者",
+    children: [
+      { name: "特感", tag: "Special Infected" },
+      { name: "Tank", tag: "Tank" },
+      { name: "Witch", tag: "Witch" },
+      { name: "Hunter", tag: "Hunter" },
+      { name: "Smoker", tag: "Smoker" },
+      { name: "Boomer", tag: "Boomer" },
+      { name: "Charger", tag: "Charger" },
+      { name: "Jockey", tag: "Jockey" },
+      { name: "Spitter", tag: "Spitter" },
+      { name: "普通感染者", tag: "Common Infected" },
+    ],
+  },
+  {
+    name: "模式 & 战役",
+    children: [
+      { name: "战役", tag: "Campaigns" },
+      { name: "合作", tag: "Co-op" },
+      { name: "生存", tag: "Survival" },
+      { name: "对抗", tag: "Versus" },
+      { name: "清道夫", tag: "Scavenge" },
+      { name: "写实", tag: "Realism" },
+      { name: "写实对抗", tag: "Realism Versus" },
+      { name: "突变", tag: "Mutations" },
+      { name: "单人", tag: "Single Player" },
+    ],
+  },
+  {
+    name: "武器",
+    children: [
+      { name: "步枪", tag: "Rifle" },
+      { name: "冲锋枪", tag: "SMG" },
+      { name: "散弹枪", tag: "Shotgun" },
+      { name: "狙击枪", tag: "Sniper" },
+      { name: "手枪", tag: "Pistol" },
+      { name: "近战", tag: "Melee" },
+      { name: "榴弹", tag: "Grenade Launcher" },
+      { name: "M60", tag: "M60" },
+      { name: "投掷物", tag: "Throwable" },
+    ],
+  },
+  {
+    name: "物品",
+    children: [
+      { name: "治疗包", tag: "Medkit" },
+      { name: "电击器", tag: "Defibrillator" },
+      { name: "肾上腺素", tag: "Adrenaline" },
+      { name: "止痛药", tag: "Pills" },
+    ],
+  },
+  {
+    name: "其他资源",
+    children: [
+      { name: "UI", tag: "UI" },
+      { name: "音效", tag: "Sounds" },
+      { name: "脚本", tag: "Scripts" },
+      { name: "模型", tag: "Models" },
+      { name: "纹理", tag: "Textures" },
+      { name: "杂项", tag: "Miscellaneous" },
+      { name: "其他", tag: "Other" },
+    ],
+  },
+];
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  if (bytes >= 1024) return (bytes / 1024).toFixed(0) + " KB";
+  return bytes + " B";
+}
+
+function formatNumber(value: number): string {
+  if (!value) return "0";
+  if (value >= 10000) return (value / 10000).toFixed(1) + "w";
+  if (value >= 1000) return (value / 1000).toFixed(1) + "k";
+  return String(value);
+}
+
+function upsertTask(list: DownloadTask[], task: DownloadTask): DownloadTask[] {
+  const index = list.findIndex((item) => item.id === task.id);
+  if (index < 0) return [...list, task];
+  const next = list.slice();
+  next[index] = task;
+  return next;
+}
+
+/** 下载按钮的动画状态 */
+type DownloadUiState = "idle" | "queued" | "pending" | "downloading" | "completed" | "failed";
+
+/** 状态 → 按钮文案与图标，集中在一处便于调整 */
+const DOWNLOAD_UI: Record<DownloadUiState, { label: (progress: number) => string; icon: IconName }> = {
+  idle: { label: () => "下载", icon: "download" },
+  queued: { label: () => "正在加入…", icon: "refresh" },
+  pending: { label: () => "排队中", icon: "clock" },
+  downloading: { label: (p) => `下载中 ${p}%`, icon: "refresh" },
+  completed: { label: () => "已下载", icon: "check" },
+  failed: { label: () => "重试下载", icon: "refresh" },
+};
+
+/**
+ * 带下载动画的按钮。
+ *
+ * <p>下载中：内层按进度填充半透明主题色 + 斜向扫光；排队中：呼吸光；完成：一次性绿色闪动。
+ * 动画全部由 CSS 类驱动，组件本身无定时器。
+ *
+ * @param state    下载状态
+ * @param progress 0-100，仅在 downloading 时使用
+ * @param onClick  idle / failed / completed 状态下点击触发下载，回传按钮位置供飞入动效使用
+ * @param block    是否整宽（详情页主按钮）
+ */
+function DownloadAction({
+  state,
+  progress,
+  onClick,
+  block = false,
+  disabled = false,
+}: {
+  state: DownloadUiState;
+  progress: number;
+  onClick: (origin: DOMRect) => void;
+  block?: boolean;
+  disabled?: boolean;
+}) {
+  const busy = state === "queued" || state === "pending" || state === "downloading";
+  const ui = DOWNLOAD_UI[state];
+  const spin = state === "queued" || state === "downloading";
+  return (
+    <button
+      type="button"
+      className={cx(
+        "btn download-action",
+        block ? "btn-primary w-full" : "btn-glass btn-sm",
+        state === "queued" && "download-action--pending",
+        state === "completed" && "download-action--done",
+        block && "py-2",
+      )}
+      disabled={disabled || busy}
+      aria-busy={busy}
+      onClick={(e) => onClick(e.currentTarget.getBoundingClientRect())}
+    >
+      {state === "downloading" && (
+        <span className="download-action__fill" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
+      )}
+      {spin && <span className="download-action__shine" />}
+      <Icon
+        name={ui.icon}
+        size={block ? 14 : 12}
+        className={cx("relative", spin && "animate-spin")}
+      />
+      <span className="relative">{ui.label(progress)}</span>
+    </button>
+  );
+}
+
+export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId, onFocusHandled }: Props) {
+  const [mode, setMode] = useState<"browse" | "link">("browse");
+
+  // 浏览
+  const [sort, setSort] = useState("trend");
+  const [filetype, setFiletype] = useState("0");
+  const [tag, setTag] = useState("");
+  const [queryInput, setQueryInput] = useState("");
+  const [query, setQuery] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [items, setItems] = useState<WorkshopListItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingList, setLoadingList] = useState(false);
+  const [detail, setDetail] = useState<WorkshopDetailView | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [activePreview, setActivePreview] = useState<string | null>(null);
+  /** 详情来自列表点击时带上浏览/订阅/收藏，用于详情页统计；从 Mod 列表跳转时为 null */
+  const [detailSource, setDetailSource] = useState<WorkshopListItem | null>(null);
+  const listSeqRef = useRef(0);
+  const loadingRef = useRef(false);
+
+  // 链接下载
+  const [input, setInput] = useState("");
+  const [parsing, setParsing] = useState(false);
+  const [groups, setGroups] = useState<WorkshopGroup[]>([]);
+
+  // 任务
+  // 任务：下载任务本身归公共下载管理模块，这里只保留「进行中」数量用于提示
+  const [tasks, setTasks] = useState<DownloadTask[]>([]);
+  /** 刚点下下载、任务还没通过 SSE 回来的工坊 ID：用于立即给出「正在加入队列」反馈 */
+  const [queuedIds, setQueuedIds] = useState<string[]>([]);
+  const onDownloadedRef = useRef(onDownloaded);
+  onDownloadedRef.current = onDownloaded;
+  const onFocusHandledRef = useRef(onFocusHandled);
+  onFocusHandledRef.current = onFocusHandled;
+  const lastFocusRef = useRef<string | null>(null);
+  const taskStatusRef = useRef<Record<string, DownloadTaskStatus>>({});
+
+  const applyTask = useCallback((task: DownloadTask) => {
+    const previous = taskStatusRef.current[task.id];
+    taskStatusRef.current[task.id] = task.status;
+    setTasks((list) => upsertTask(list, task));
+    if (previous !== "completed" && task.status === "completed") {
+      onDownloadedRef.current?.();
+    }
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    getDownloadTasks()
+      .then((list) => {
+        if (disposed) return;
+        for (const task of list) taskStatusRef.current[task.id] = task.status;
+        setTasks(list);
+      })
+      .catch(() => {
+        /* 后端未启动时静默，解析时会给出提示 */
+      });
+
+    const source = new EventSource(DOWNLOAD_STREAM_URL);
+    source.addEventListener("task", (event) => {
+      try {
+        applyTask(JSON.parse((event as MessageEvent).data) as DownloadTask);
+      } catch {
+        /* 忽略无法解析的事件 */
+      }
+    });
+    return () => {
+      disposed = true;
+      source.close();
+    };
+  }, [applyTask]);
+
+  const loadList = useCallback(
+    async (targetPage: number, reset: boolean) => {
+      if (loadingRef.current && !reset) return;
+      const seq = ++listSeqRef.current;
+      loadingRef.current = true;
+      setLoadingList(true);
+      try {
+        const result = await listWorkshop({
+          page: targetPage,
+          q: query,
+          sort,
+          filetype,
+          tags: tag ? [tag] : [],
+        });
+        if (seq !== listSeqRef.current) return;
+        setItems((prev) => (reset ? result.items : [...prev, ...result.items]));
+        setPage(targetPage);
+        setHasMore(result.items.length > 0);
+      } catch (e) {
+        if (seq === listSeqRef.current) {
+          if (reset) setItems([]);
+          onNotify("工坊列表加载失败：" + (e instanceof Error ? e.message : String(e)));
+        }
+      } finally {
+        if (seq === listSeqRef.current) {
+          loadingRef.current = false;
+          setLoadingList(false);
+        }
+      }
+    },
+    [filetype, onNotify, query, sort, tag],
+  );
+
+  useEffect(() => {
+    void loadList(1, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sort, filetype, tag, query, reloadKey]);
+
+  function handleGridScroll(event: React.UIEvent<HTMLDivElement>) {
+    const el = event.currentTarget;
+    if (loadingList || !hasMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 320) {
+      void loadList(page + 1, false);
+    }
+  }
+
+  function resetBrowse() {
+    setQueryInput("");
+    setQuery("");
+    setTag("");
+    setSort("trend");
+    setFiletype("0");
+    setReloadKey((key) => key + 1);
+  }
+
+  function closeDetail() {
+    setDetail(null);
+    setActivePreview(null);
+    setDetailSource(null);
+  }
+
+  /**
+   * 按工坊 ID 打开详情：列表点击与 Mod 列表「跳转工坊」共用。
+   *
+   * @param id    工坊 ID
+   * @param from  列表点击时传入的列表项，用于补充浏览/订阅/收藏统计
+   */
+  async function openDetailById(id: string, from?: WorkshopListItem) {
+    setDetail(null);
+    setActivePreview(null);
+    setDetailSource(from ?? null);
+    setDetailLoading(true);
+    try {
+      const data = await getWorkshopDetail(id);
+      setDetail(data);
+      setActivePreview(data.previews[0] || data.main.previewUrl || null);
+    } catch (e) {
+      setDetailSource(null);
+      onNotify("详情加载失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  async function openDetail(item: WorkshopListItem) {
+    await openDetailById(item.publishedFileId, item);
+  }
+
+  // 从 Mod 列表跳转进来时自动打开对应详情；触发后通知外部清空 focusId
+  useEffect(() => {
+    if (!focusId) {
+      lastFocusRef.current = null;
+      return;
+    }
+    // StrictMode 下 effect 会执行两次，同一 ID 只请求一次
+    if (lastFocusRef.current === focusId) return;
+    lastFocusRef.current = focusId;
+    void openDetailById(focusId);
+    onFocusHandledRef.current?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId]);
+
+  /**
+   * 按 sourceId（工坊物品 ID）汇总任务状态：同一物品可能有多次下载，取最「活跃」的一条。
+   *
+   * <p>completed 必须高于 failed：重试成功之后，残留的失败记录不能把按钮压回「重试下载」。
+   */
+  const taskBySource = useMemo(() => {
+    const map: Record<string, DownloadTask> = {};
+    const weight: Record<DownloadTaskStatus, number> = {
+      downloading: 5,
+      pending: 4,
+      completed: 3,
+      failed: 2,
+      cancelled: 1,
+    };
+    for (const task of tasks) {
+      if (!task.sourceId) continue;
+      const current = map[task.sourceId];
+      if (!current || weight[task.status] >= weight[current.status]) {
+        map[task.sourceId] = task;
+      }
+    }
+    return map;
+  }, [tasks]);
+
+  /**
+   * 发起下载。
+   *
+   * @param items   要下载的条目
+   * @param origin  触发按钮的位置，用于播放「飞入下载管理」动效；缺省时取屏幕中上方
+   */
+  async function startDownload(items: WorkshopItem[], origin?: DOMRect) {
+    const downloadable = items.filter((item) => item.downloadable && item.fileUrl);
+    if (downloadable.length === 0) {
+      onNotify("没有可下载的文件");
+      return;
+    }
+    // 先抛小球：不等后端返回，点击即有反馈
+    flyToDownloads(origin ?? fallbackOrigin(), downloadable.length);
+    // 立即把按钮切到「加入中」，不等后端返回，避免点击后无反馈
+    const pendingIds = downloadable.map((item) => item.publishedFileId).filter(Boolean);
+    setQueuedIds((prev) => Array.from(new Set([...prev, ...pendingIds])));
+    try {
+      await downloadWorkshopItems(downloadable);
+      onNotify(
+        downloadable.length > 1 ? `已加入 ${downloadable.length} 个下载任务` : "已加入下载队列",
+      );
+    } catch (e) {
+      // 失败时撤销排队态，让按钮恢复可点击
+      setQueuedIds((prev) => prev.filter((id) => !pendingIds.includes(id)));
+      onNotify("添加下载任务失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /** 排队态清理：任务已通过 SSE 出现，或有终态结果时，移除「刚点下」的临时标记 */
+  useEffect(() => {
+    if (queuedIds.length === 0) return;
+    setQueuedIds((prev) =>
+      prev.filter((id) => {
+        const task = taskBySource[id];
+        return !task || task.status === "pending" || task.status === "downloading";
+      }),
+    );
+  }, [queuedIds, taskBySource]);
+
+  /**
+   * 按钮上的下载状态：优先级 下载中 > 排队中 > 已完成 > 失败。
+   *
+   * @param id 工坊物品 ID
+   * @returns 用于渲染的动画状态与进度
+   */
+  function downloadStateOf(id: string): {
+    state: "idle" | "queued" | "pending" | "downloading" | "completed" | "failed";
+    progress: number;
+  } {
+    const task = taskBySource[id];
+    if (task) {
+      if (task.status === "downloading") return { state: "downloading", progress: task.progress };
+      if (task.status === "pending") return { state: "pending", progress: 0 };
+      if (task.status === "failed") return { state: "failed", progress: 0 };
+      if (task.status === "completed") return { state: "completed", progress: 100 };
+    }
+    if (queuedIds.includes(id)) return { state: "queued", progress: 0 };
+    return { state: "idle", progress: 0 };
+  }
+
+  async function handleParse() {
+    const value = input.trim();
+    if (!value) {
+      onNotify("请先粘贴创意工坊链接或 ID");
+      return;
+    }
+    setParsing(true);
+    try {
+      const result = await parseWorkshop(value);
+      setGroups(result.groups);
+      const total = result.groups.reduce((sum, group) => sum + group.downloadableCount, 0);
+      onNotify(
+        total > 0
+          ? `解析完成：${result.groups.length} 组，${total} 个可下载文件`
+          : "解析完成，但没有可下载的文件",
+      );
+    } catch (e) {
+      setGroups([]);
+      onNotify("解析失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  function renderGroup(group: WorkshopGroup) {
+    const collection = group.main.fileType === 2;
+    const list = group.items.filter((_, index) => !(collection && index === 0));
+    return (
+      <div key={group.rootId} className="glass-soft overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-line px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[12.5px] font-semibold text-ink">
+              {group.main.title || `工坊 #${group.rootId}`}
+            </span>
+            <span className="shrink-0 font-mono text-[10.5px] text-faint">#{group.rootId}</span>
+            {collection && <span className="chip chip-accent shrink-0">合集</span>}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-[11px] text-faint">{group.downloadableCount} 个可下载</span>
+            {group.downloadableCount > 0 && (() => {
+              // 整组的进度：按可下载子项的平均进度展示，全部未开始时显示排队态
+              const states = group.items
+                .filter((item) => item.downloadable && item.fileUrl)
+                .map((item) => downloadStateOf(item.publishedFileId));
+              const active = states.filter(
+                (s) => s.state === "downloading" || s.state === "pending" || s.state === "queued",
+              );
+              const groupState: DownloadUiState =
+                active.length === 0
+                  ? "idle"
+                  : active.some((s) => s.state === "downloading")
+                    ? "downloading"
+                    : active.some((s) => s.state === "pending")
+                      ? "pending"
+                      : "queued";
+              const avg =
+                active.length === 0
+                  ? 0
+                  : Math.round(active.reduce((sum, s) => sum + s.progress, 0) / active.length);
+              return (
+                <GlassButton
+                  variant="primary"
+                  size="sm"
+                  disabled={groupState !== "idle"}
+                  onClick={(e) => startDownload(group.items, e.currentTarget.getBoundingClientRect())}
+                >
+                  <Icon
+                    name={groupState === "idle" ? "download" : "refresh"}
+                    size={13}
+                    className={groupState === "downloading" || groupState === "queued" ? "animate-spin" : undefined}
+                  />
+                  {groupState === "idle"
+                    ? "全部下载"
+                    : groupState === "downloading"
+                      ? `下载中 ${avg}%`
+                      : groupState === "pending"
+                        ? "排队中"
+                        : "正在加入…"}
+                </GlassButton>
+              );
+            })()}
+          </div>
+        </div>
+        <div className="divide-y divide-[var(--border)]">
+          {list.length === 0 && <p className="px-3.5 py-4 text-[11.5px] text-faint">该合集内暂无可显示的文件</p>}
+          {list.map((item) => (
+            <div className="flex items-center gap-3 px-3.5 py-2" key={item.publishedFileId || item.title}>
+              <div className="h-9 w-16 shrink-0 overflow-hidden rounded-[6px] border border-line bg-[var(--inset)]">
+                {item.previewUrl ? (
+                  <img className="h-full w-full object-cover" src={item.previewUrl} alt="" loading="lazy" />
+                ) : (
+                  <span className="grid h-full place-items-center text-[9px] text-faint">无预览</span>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[11.5px] font-medium text-ink" title={item.title}>
+                  {item.title || `#${item.publishedFileId}`}
+                </p>
+                <p className="truncate font-mono text-[10.5px] text-faint" title={item.filename}>
+                  {item.filename || "无文件名"} · {item.downloadable ? formatBytes(item.fileSize) : "不可下载"}
+                </p>
+              </div>
+              {item.downloadable ? (() => {
+                const s = downloadStateOf(item.publishedFileId);
+                return (
+                  <DownloadAction
+                    state={s.state}
+                    progress={s.progress}
+                    disabled={s.state !== "idle" && s.state !== "failed" && s.state !== "completed"}
+                    onClick={(origin) => startDownload([item], origin)}
+                  />
+                );
+              })() : (
+                <span className="shrink-0 text-[10.5px] text-faint">不可下载</span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const activeCount = tasks.filter(
+    (task) => task.status === "pending" || task.status === "downloading",
+  ).length;
+  const detailPreview = detail ? activePreview || detail.previews[0] || detail.main.previewUrl : "";
+
+  /** 清洗工坊描述：去掉 HTML / BBCode 标签与多余空白，保留可读纯文本 */
+  function cleanDescription(raw: string): string {
+    if (!raw) return "";
+    return raw
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|h[1-6]|li)>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\[\/?(h[1-6]|b|i|u|url|list|quote|img|video|previewyoutube)[^\]]*\]/gi, "")
+      .replace(/\[\*\]/gi, "· ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  /**
+   * 详情页：替代原弹窗，参考原项目「列表 → 详情 → 返回列表」的跳转方式。
+   * 页面仍是本项目的毛玻璃风格，数据与配色全部走主题 token。
+   */
+  function renderDetailPage() {
+    const title = detail?.main.title || (detail ? `工坊 #${detail.rootId}` : "工坊详情");
+    const stats: { label: string; value: string }[] = [
+      { label: "点击", value: detailSource ? formatNumber(detailSource.views) : "—" },
+      { label: "订阅", value: detailSource ? formatNumber(detailSource.subscriptions) : "—" },
+      { label: "收藏", value: detailSource ? formatNumber(detailSource.favorited) : "—" },
+      { label: "大小", value: detail ? formatBytes(detail.main.fileSize) : "—" },
+      { label: "工坊 ID", value: detail?.rootId ?? "—" },
+    ];
+    const childItems = detail
+      ? detail.items.filter((_, index) => !(detail.main.fileType === 2 && index === 0))
+      : [];
+
+    return (
+      <Panel className="h-full">
+        <PanelHeader
+          title={title}
+          meta={detail ? <span>#{detail.rootId}</span> : undefined}
+          actions={
+            <>
+              <GlassButton size="sm" onClick={closeDetail}>
+                <Icon name="chevron" size={13} className="rotate-180" />
+                返回列表
+              </GlassButton>
+              {detail && (
+                <a
+                  className="btn btn-glass btn-sm"
+                  href={`https://steamcommunity.com/sharedfiles/filedetails/?id=${detail.rootId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Icon name="external" size={13} />
+                  在浏览器打开
+                </a>
+              )}
+            </>
+          }
+        />
+
+        {detailLoading || !detail ? (
+          <div className="grid min-h-0 flex-1 place-items-center text-[12px] text-faint">
+            <span className="flex items-center gap-2">
+              <Icon name="refresh" size={13} className="animate-spin" />
+              正在加载详情…
+            </span>
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+            <div className="flex flex-col gap-3 lg:flex-row">
+              {/* 左：主图 + 缩略图 */}
+              <div className="min-w-0 lg:w-[56%]">
+                <div className="overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]">
+                  {detailPreview ? (
+                    <img
+                      className="aspect-[16/10] w-full object-cover"
+                      src={detailPreview}
+                      alt={detail.main.title}
+                    />
+                  ) : (
+                    <div className="grid aspect-[16/10] w-full place-items-center text-[11.5px] text-faint">
+                      无预览图
+                    </div>
+                  )}
+                </div>
+                {detail.previews.length > 1 && (
+                  <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+                    {detail.previews.map((url) => (
+                      <button
+                        key={url}
+                        className={cx(
+                          "h-12 w-20 shrink-0 overflow-hidden rounded-[6px] border transition-colors",
+                          url === detailPreview
+                            ? "border-[var(--accent)]"
+                            : "border-line opacity-70 hover:opacity-100",
+                        )}
+                        onClick={() => setActivePreview(url)}
+                      >
+                        <img className="h-full w-full object-cover" src={url} alt="" loading="lazy" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 右：标题、统计、标签与下载 */}
+              <div className="glass-soft flex min-w-0 flex-1 flex-col gap-3 p-4">
+                <div className="min-w-0">
+                  <h2 className="text-[16px] leading-snug font-semibold text-ink">{title}</h2>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-dim">
+                    <span>作者：{detail.main.creator || "未知"}</span>
+                    <span className="text-faint">·</span>
+                    <span className="truncate font-mono text-[11px] text-faint" title={detail.main.filename}>
+                      {detail.main.filename || "无文件名"}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {stats.map((stat) => (
+                    <div
+                      key={stat.label}
+                      className="rounded-[10px] border border-line bg-[var(--card-bg-soft)] px-2.5 py-2"
+                    >
+                      <p className="truncate font-mono text-[12.5px] font-semibold text-ink" title={stat.value}>
+                        {stat.value}
+                      </p>
+                      <p className="mt-0.5 text-[10px] tracking-[0.06em] text-faint uppercase">{stat.label}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {detail.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {detail.tags.map((value) => (
+                      <span key={value} className="chip">
+                        {value}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-auto">
+                  {detail.downloadableCount > 0 ? (() => {
+                    // 主按钮汇总详情内所有可下载项：任一在下载则显示平均进度
+                    const states = detail.items
+                      .filter((item) => item.downloadable && item.fileUrl)
+                      .map((item) => downloadStateOf(item.publishedFileId));
+                    const active = states.filter(
+                      (s) => s.state === "downloading" || s.state === "pending" || s.state === "queued",
+                    );
+                    const done = states.filter((s) => s.state === "completed").length;
+                    const groupState: DownloadUiState =
+                      active.length === 0
+                        ? states.length > 0 && done === states.length
+                          ? "completed"
+                          : "idle"
+                        : active.some((s) => s.state === "downloading")
+                          ? "downloading"
+                          : active.some((s) => s.state === "pending")
+                            ? "pending"
+                            : "queued";
+                    const avg =
+                      active.length === 0
+                        ? 0
+                        : Math.round(active.reduce((sum, s) => sum + s.progress, 0) / active.length);
+                    return (
+                      <DownloadAction
+                        block
+                        state={groupState}
+                        progress={avg}
+                        onClick={(origin) => startDownload(detail.items, origin)}
+                      />
+                    );
+                  })() : (
+                    <div className="rounded-[10px] border border-line bg-[var(--card-bg-soft)] px-3 py-2 text-center text-[11.5px] text-faint">
+                      该物品没有可下载文件
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 合集子项 */}
+            {childItems.length > 0 && (
+              <section className="glass-soft overflow-hidden">
+                <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
+                  <h3 className="text-[12.5px] font-semibold text-ink">包含内容</h3>
+                  <span className="text-[11px] text-faint">{childItems.length} 项</span>
+                </header>
+                <div className="divide-y divide-[var(--border)]">
+                  {childItems.map((item) => (
+                    <div className="flex items-center gap-3 px-4 py-2" key={item.publishedFileId}>
+                      <div className="h-9 w-16 shrink-0 overflow-hidden rounded-[6px] border border-line bg-[var(--inset)]">
+                        {item.previewUrl ? (
+                          <img className="h-full w-full object-cover" src={item.previewUrl} alt="" loading="lazy" />
+                        ) : (
+                          <span className="grid h-full place-items-center text-[9px] text-faint">无预览</span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11.5px] font-medium text-ink" title={item.title}>
+                          {item.title || `#${item.publishedFileId}`}
+                        </p>
+                        <p className="truncate font-mono text-[10.5px] text-faint" title={item.filename}>
+                          {item.filename || "无文件名"} ·{" "}
+                          {item.downloadable ? formatBytes(item.fileSize) : "不可下载"}
+                        </p>
+                      </div>
+                      {item.downloadable ? (() => {
+                        const s = downloadStateOf(item.publishedFileId);
+                        return (
+                          <DownloadAction
+                            state={s.state}
+                            progress={s.progress}
+                            disabled={s.state !== "idle" && s.state !== "failed" && s.state !== "completed"}
+                            onClick={(origin) => startDownload([item], origin)}
+                          />
+                        );
+                      })() : (
+                        <span className="shrink-0 text-[10.5px] text-faint">不可下载</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Mod 介绍 */}
+            {cleanDescription(detail.main.description).length > 0 && (
+              <section className="glass-soft p-4">
+                <h3 className="mb-2 text-[12.5px] font-semibold text-ink">Mod 介绍</h3>
+                <p className="text-[11.5px] leading-relaxed whitespace-pre-wrap text-dim">
+                  {cleanDescription(detail.main.description)}
+                </p>
+              </section>
+            )}
+          </div>
+        )}
+      </Panel>
+    );
+  }
+
+  if (detail || detailLoading) {
+    return renderDetailPage();
+  }
+
+  return (
+    <Panel className="h-full">
+        <PanelHeader
+          title="创意工坊"
+          meta={
+            <span>
+              {mode === "browse" ? "浏览、搜索并下载工坊内容" : "粘贴链接或 ID 解析下载"}
+            </span>
+          }
+          actions={
+            <>
+              <Segmented
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: "browse", label: "浏览工坊" },
+                  { value: "link", label: "链接下载" },
+                ]}
+              />
+              {activeCount > 0 && (
+                <button
+                  className="badge badge-accent"
+                  onClick={onOpenDownloads}
+                  title="打开下载管理"
+                >
+                  <span className="status-dot" />
+                  {activeCount} 个进行中
+                </button>
+              )}
+              <GlassButton size="sm" onClick={onOpenDownloads}>
+                <Icon name="download" size={13} />
+                下载管理
+              </GlassButton>
+            </>
+          }
+        />
+
+        {mode === "browse" ? (
+          <div className="flex min-h-0 flex-1 gap-2.5 p-2.5">
+            {/* 左侧分类：固定宽度 + 独立滚动 */}
+            <aside className="glass-soft w-[152px] shrink-0 overflow-y-auto p-2">
+              <div className="mb-2">
+                <h4 className="px-2 pt-1 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-faint uppercase">
+                  排序
+                </h4>
+                <div className="list-nav">
+                  {SORTS.map((option) => (
+                    <button
+                      key={option.value}
+                      className={sort === option.value ? "active" : ""}
+                      onClick={() => setSort(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {TAG_CATEGORIES.map((category) => (
+                <div className="mb-2 last:mb-0" key={category.name}>
+                  <h4 className="px-2 pt-1 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-faint uppercase">
+                    {category.name}
+                  </h4>
+                  <div className="list-nav">
+                    {category.children.map((child) => (
+                      <button
+                        key={child.tag}
+                        className={tag === child.tag ? "active" : ""}
+                        onClick={() => setTag(tag === child.tag ? "" : child.tag)}
+                      >
+                        {child.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </aside>
+
+            {/* 主区：工具栏 + 卡片网格（唯一滚动容器） */}
+            <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+              <div className="flex shrink-0 items-center gap-2">
+                <Segmented
+                  value={filetype}
+                  onChange={setFiletype}
+                  options={[
+                    { value: "0", label: "物品" },
+                    { value: "1", label: "合集" },
+                  ]}
+                />
+                <div className="relative min-w-0 flex-1">
+                  <Icon
+                    name="search"
+                    size={13}
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
+                  />
+                  <input
+                    className="field pl-8"
+                    placeholder="搜索工坊内容…"
+                    value={queryInput}
+                    onChange={(e) => setQueryInput(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") setQuery(queryInput.trim());
+                    }}
+                  />
+                </div>
+                <GlassButton size="sm" variant="primary" onClick={() => setQuery(queryInput.trim())}>
+                  查询
+                </GlassButton>
+                <GlassButton size="sm" onClick={resetBrowse}>
+                  重置
+                </GlassButton>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" onScroll={handleGridScroll}>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(158px,1fr))] gap-2.5">
+                  {items.map((item) => (
+                    <button
+                      key={item.publishedFileId}
+                      className="group overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] text-left transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] hover:bg-[var(--card-bg)]"
+                      onClick={() => openDetail(item)}
+                    >
+                      <div className="relative aspect-[16/10] overflow-hidden bg-[var(--inset)]">
+                        {item.previewUrl ? (
+                          <img
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                            src={item.previewUrl}
+                            alt=""
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="grid h-full place-items-center text-[10.5px] text-faint">无预览</div>
+                        )}
+                        {item.fileType === 2 && (
+                          <span className="absolute top-1.5 left-1.5 badge badge-violet bg-[var(--card-bg)]">合集</span>
+                        )}
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <p className="line-clamp-2 text-[11.5px] leading-snug font-medium text-ink" title={item.title}>
+                          {item.title}
+                        </p>
+                        <div className="mt-1.5 flex items-center gap-2.5 text-[10.5px] text-faint">
+                          <span>浏览 {formatNumber(item.views)}</span>
+                          <span>收藏 {formatNumber(item.favorited)}</span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                {loadingList && (
+                  <p className="flex items-center justify-center gap-1.5 py-4 text-[11px] text-faint">
+                    <Icon name="refresh" size={12} className="animate-spin" />
+                    加载中…
+                  </p>
+                )}
+                {!loadingList && items.length === 0 && (
+                  <EmptyState icon="download" title="未找到相关结果" desc="换个关键词，或重置筛选条件再试。" />
+                )}
+                {!loadingList && items.length > 0 && !hasMore && (
+                  <p className="py-4 text-center text-[11px] text-faint">已经到底了</p>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5">
+            <div className="flex shrink-0 items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Icon
+                  name="download"
+                  size={13}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
+                />
+                <input
+                  className="field pl-8"
+                  placeholder="https://steamcommunity.com/sharedfiles/filedetails/?id=… 或直接输入工坊 ID"
+                  value={input}
+                  onChange={(e) => setInput(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !parsing) handleParse();
+                  }}
+                />
+              </div>
+              <GlassButton variant="primary" onClick={handleParse} disabled={parsing}>
+                {parsing ? "解析中…" : "解析"}
+              </GlassButton>
+            </div>
+
+            <div className="flex min-h-0 flex-1 gap-2.5">
+              <div className="min-w-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+                {groups.length === 0 && (
+                  <EmptyState
+                    icon="download"
+                    title={parsing ? "正在向工坊服务解析…" : "还没有解析结果"}
+                    desc="支持完整工坊链接、纯 ID，多个 ID 用逗号分隔；合集会自动展开成可下载清单。"
+                  />
+                )}
+                {groups.map(renderGroup)}
+              </div>
+            </div>
+          </div>
+        )}
+      </Panel>
+  );
+}
