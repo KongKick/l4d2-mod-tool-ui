@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
+import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import {
   CheckBox,
   ConfirmDialog,
@@ -69,6 +70,27 @@ function formatTime(value: string): string {
   return text.length > 16 ? text.slice(0, 16) : text;
 }
 
+/** 名称单元格悬浮卡片内容：类型、原名、原位置、大小、删除时间、完整路径 */
+function recycleCardContent(item: RecycleItem): HoverCardContent {
+  const location =
+    item.kind === "mod"
+      ? (LOCATION_LABEL[item.originalLocation ?? ""] ?? item.originalLocation ?? "—")
+      : "快照目录";
+  return {
+    icon: item.kind === "snapshot" ? "layers" : "trash",
+    title: item.title,
+    subtitle: item.originalName !== item.title ? item.originalName : undefined,
+    rows: [
+      { label: "类型", value: KIND_LABEL[item.kind] ?? item.kind },
+      { label: "原位置", value: location },
+      { label: "大小", value: formatSize(item.sizeBytes) },
+      { label: "删除时间", value: formatTime(item.deletedAt) },
+      ...(item.corrupt ? [{ label: "状态", value: item.error ?? "条目已损坏" }] : []),
+    ],
+    footer: item.originalPath,
+  };
+}
+
 export function RecyclePanel({ onNotify, onRestored }: Props) {
   const [items, setItems] = useState<RecycleItem[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -80,6 +102,8 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   // 与 Mod 库共用「显示勾选框」偏好：关闭后仍可框选，只是不渲染勾选列
   const [prefs] = useUiPrefs();
   const showSelection = prefs.showSelection;
+  // 名称单元格悬浮卡片：与 Mod 库共用同一套毛玻璃组件
+  const nameCard = useHoverCard();
 
   // 恢复流程：先 plan，再按冲突情况弹窗
   const [restoreTargets, setRestoreTargets] = useState<string[]>([]);
@@ -404,7 +428,10 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
                         />
                       </td>
                     )}
-                    <td className={cx("col-first", showSelection && "with-select")} title={item.originalPath}>
+                    <td
+                      className={cx("col-first", showSelection && "with-select")}
+                      {...nameCard.bind(recycleCardContent(item))}
+                    >
                       <div className="flex min-w-0 flex-col">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate text-[12.5px] font-medium text-ink">{item.title}</span>
@@ -457,6 +484,9 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
         )}
         <div className="h-14" aria-hidden="true" />
       </div>
+
+      {/* 名称悬浮卡片：portal 到 body，避免被表格滚动容器裁掉 */}
+      {nameCard.node}
 
       {/* 恢复弹窗：计划 + 冲突策略 + 可选自定义目录 */}
       {restoreOpen && (

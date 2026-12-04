@@ -262,7 +262,13 @@ function App() {
     return (
       <div className="min-h-0 flex-1">
         {showSettingsPage && config ? (
-          <SettingsCard config={config} onSaved={handleSaved} onNotify={notify} />
+          /* 设置页的标题区要跟着内容一起滚并吸顶，所以传进去由滚动容器渲染 */
+          <SettingsCard
+            config={config}
+            onSaved={handleSaved}
+            onNotify={notify}
+            header={renderPageHeader()}
+          />
         ) : view === "snapshots" ? (
           <SnapshotPanel onNotify={notify} onRestored={() => setRefreshKey((k) => k + 1)} />
         ) : view === "servers" ? (
@@ -333,7 +339,8 @@ function App() {
               backendReady={config !== null}
             />
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
-              {renderPageHeader()}
+              {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
+              {!showSettingsPage && renderPageHeader()}
               {renderContent()}
             </div>
           </div>
@@ -350,7 +357,8 @@ function App() {
               backendReady={config !== null}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-              {renderPageHeader()}
+              {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
+              {!showSettingsPage && renderPageHeader()}
               {renderContent()}
             </div>
           </>

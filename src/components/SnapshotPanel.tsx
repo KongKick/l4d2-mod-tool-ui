@@ -292,6 +292,13 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
               </span>
             )
           }
+          hint={
+            <span className="min-w-0 text-[11px] leading-relaxed text-faint">
+              {type === "filename"
+                ? "文件名快照只记录根目录 VPK 名称与启停状态，不复制文件，秒级完成。"
+                : "完整备份会把根目录 VPK、同名图片和 addonlist.txt 打包成 zip，带 SHA-256 校验。"}
+            </span>
+          }
           actions={
             <>
               <GlassButton size="sm" onClick={handleOpenDirectory}>
@@ -338,12 +345,6 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
             {creating ? "创建中…" : "创建快照"}
           </GlassButton>
         </div>
-
-        <p className="shrink-0 border-b border-line px-4 py-2 text-[11px] leading-relaxed text-faint">
-          {type === "filename"
-            ? "文件名快照只记录根目录 VPK 名称与启停状态，不复制文件，秒级完成。"
-            : "完整备份会把根目录 VPK、同名图片和 addonlist.txt 打包成 zip，带 SHA-256 校验。"}
-        </p>
 
         <div className="min-h-0 flex-1 overflow-auto p-3">
           {snapshots === null && (

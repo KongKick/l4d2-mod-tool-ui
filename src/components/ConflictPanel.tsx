@@ -3,7 +3,7 @@ import { getConflicts, type ConflictGroup, type ConflictResult } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { ConflictFileTree } from "./ConflictFileTree";
-import { EmptyState, Panel, PanelHeader, Segmented, Stat } from "./ui";
+import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
 import { cx } from "../lib/cx";
 import { writeClipboardText } from "../lib/clipboard";
 import { fileKind } from "../lib/vpkFileKind";
@@ -130,6 +130,11 @@ export function ConflictPanel({ onNotify }: Props) {
             </span>
           )
         }
+        hint={
+          <span className="min-w-0 text-[11px] leading-relaxed text-faint">
+            同一文件被多个 Mod 提供时只有加载顺序靠后的生效；严重级冲突通常是地图、missions、scripts 等。
+          </span>
+        }
         actions={
           <GlassButton size="sm" onClick={run} disabled={running}>
             <Icon name="refresh" size={13} />
@@ -138,31 +143,18 @@ export function ConflictPanel({ onNotify }: Props) {
         }
       />
 
-      {/* 统计 + 筛选 */}
+      {/* 筛选 + 展示形态 */}
       <div className="flex shrink-0 flex-wrap items-center gap-4 border-b border-line px-4 py-2.5">
-        <div className="flex items-center gap-5">
-          <Stat label="严重" value={counts.critical} tone={counts.critical > 0 ? "danger" : "default"} />
-          <Stat label="警告" value={counts.warning} tone={counts.warning > 0 ? "warn" : "default"} />
-          <Stat label="一般" value={counts.info} />
-        </div>
-        <div className="ml-auto">
-          <Segmented
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: "all", label: "全部" },
-              { value: "critical", label: `严重 ${counts.critical}` },
-              { value: "warning", label: `警告 ${counts.warning}` },
-              { value: "info", label: `一般 ${counts.info}` },
-            ]}
-          />
-        </div>
-      </div>
-
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-4 py-2">
-        <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-faint">
-          同一文件被多个 Mod 提供时只有加载顺序靠后的生效；严重级冲突通常是地图、missions、scripts 等。
-        </p>
+        <Segmented
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: "全部" },
+            { value: "critical", label: `严重 ${counts.critical}` },
+            { value: "warning", label: `警告 ${counts.warning}` },
+            { value: "info", label: `一般 ${counts.info}` },
+          ]}
+        />
         {/* 展示形态切换：只影响展开区，两个视图共用同一份数据与折叠状态 */}
         <Segmented
           value={viewMode}
@@ -172,11 +164,9 @@ export function ConflictPanel({ onNotify }: Props) {
             { value: "tree", label: "树形" },
           ]}
         />
-        {groups.length > 0 && (
-          <GlassButton size="xs" variant="ghost" onClick={toggleAll}>
-            {allOpen ? "收起全部" : "展开全部"}
-          </GlassButton>
-        )}
+        <GlassButton size="xs" variant="ghost" onClick={toggleAll} disabled={groups.length === 0}>
+          {allOpen ? "收起全部" : "展开全部"}
+        </GlassButton>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto p-3">

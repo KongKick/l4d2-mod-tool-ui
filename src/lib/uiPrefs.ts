@@ -23,10 +23,16 @@ export interface UiPrefs {
   darkTheme: string;
   /** 毛玻璃浓度（40-140，100 为设计默认）：越低越通透，越高越实 */
   glassLevel: number;
-  /** 软件背景类型 */
-  backgroundKind: BackgroundKind;
-  /** 背景文件的绝对路径；类型为 none 时为空串 */
-  backgroundPath: string;
+  /** true = 浅色与深色模式各用一张背景；false = 两种模式共用浅色那一张 */
+  backgroundSplit: boolean;
+  /** 浅色模式下的软件背景类型；不分开设置时也是统一背景 */
+  backgroundLightKind: BackgroundKind;
+  /** 浅色模式背景文件的绝对路径；类型为 none 时为空串 */
+  backgroundLightPath: string;
+  /** 深色模式下的软件背景类型 */
+  backgroundDarkKind: BackgroundKind;
+  /** 深色模式背景文件的绝对路径；类型为 none 时为空串 */
+  backgroundDarkPath: string;
   /** 背景遮罩浓度（0-100，100 为完全遮住背景） */
   backgroundDim: number;
   /** 背景虚化半径（0-40px） */
@@ -36,6 +42,12 @@ export interface UiPrefs {
 }
 
 const STORAGE_KEY = "l4d2-mod-tool:ui-prefs:v1";
+/** 默认值变更后的一次性迁移标记：老存档里的值只在标记缺失时被覆盖一次 */
+const MIGRATION_FLAGS = {
+  showSelection: "l4d2-mod-tool:ui-prefs:selection-default-off",
+  followSystem: "l4d2-mod-tool:ui-prefs:follow-system-default-on",
+  backgroundSplit: "l4d2-mod-tool:ui-prefs:background-split-default-off",
+};
 
 /** 毛玻璃浓度的取值范围与默认值 */
 export const GLASS_LEVEL_MIN = 40;
@@ -53,14 +65,18 @@ export const BACKGROUND_BLUR_MAX = 40;
 export const BACKGROUND_BLUR_DEFAULT = 4;
 
 const DEFAULT_PREFS: UiPrefs = {
-  showSelection: true,
+  showSelection: false,
   navPosition: "left",
-  followSystem: false,
+  followSystem: true,
   lightTheme: "mist",
   darkTheme: "midnight",
   glassLevel: GLASS_LEVEL_DEFAULT,
-  backgroundKind: "none",
-  backgroundPath: "",
+  // 默认不分开设置：一张背景同时用于浅色与深色，简化首次使用
+  backgroundSplit: false,
+  backgroundLightKind: "none",
+  backgroundLightPath: "",
+  backgroundDarkKind: "none",
+  backgroundDarkPath: "",
   backgroundDim: BACKGROUND_DIM_DEFAULT,
   backgroundBlur: BACKGROUND_BLUR_DEFAULT,
   deleteDownloadRecord: false,
@@ -90,27 +106,82 @@ function clampBackgroundBlur(value: unknown): number {
   return Math.min(BACKGROUND_BLUR_MAX, Math.max(BACKGROUND_BLUR_MIN, Math.round(value)));
 }
 
+/**
+ * 默认值变更的一次性迁移。
+ *
+ * <p>老存档里存着上一版默认值，直接沿用会让新默认看起来没生效；
+ * 因此第一次读到旧值时强制按新默认处理，并把修正后的偏好写回存档，
+ * 之后就完全尊重用户在设置页里的显式选择。
+ *
+ * @param key 迁移标记的 localStorage key
+ * @param saved 存档里的值
+ * @param fallback 新默认值
+ * @returns 生效值，以及本次是否发生了迁移（需要回写存档）
+ */
+function migrateOnce(
+  key: string,
+  saved: unknown,
+  fallback: boolean,
+): { value: boolean; migrated: boolean } {
+  if (typeof saved !== "boolean") return { value: fallback, migrated: false };
+  try {
+    if (localStorage.getItem(key) === "1") return { value: saved, migrated: false };
+    localStorage.setItem(key, "1");
+  } catch {
+    // 存储不可用（隐私模式/配额满）：本次按新默认值处理
+  }
+  return { value: fallback, migrated: true };
+}
+
+/**
+ * 读取一组背景配置。
+ *
+ * @returns 类型与路径；路径为空时类型强制回落 none，避免残留一个指向空文件的背景
+ */
+function readBackground(kindRaw: unknown, pathRaw: unknown) {
+  const path = typeof pathRaw === "string" ? pathRaw : "";
+  const kind: BackgroundKind =
+    kindRaw === "image" || kindRaw === "html" ? kindRaw : "none";
+  return { kind: path ? kind : ("none" as BackgroundKind), path };
+}
+
 function read(): UiPrefs {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PREFS;
-    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
-    const backgroundKind: BackgroundKind =
-      parsed.backgroundKind === "image" || parsed.backgroundKind === "html"
-        ? parsed.backgroundKind
-        : "none";
-    const backgroundPath = typeof parsed.backgroundPath === "string" ? parsed.backgroundPath : "";
-    return {
-      showSelection:
-        typeof parsed.showSelection === "boolean" ? parsed.showSelection : DEFAULT_PREFS.showSelection,
+    const parsed = JSON.parse(raw) as Partial<UiPrefs> & {
+      backgroundKind?: unknown;
+      backgroundPath?: unknown;
+    };
+    // 旧版本只有一套背景，升级后并入浅色模式，深色模式保持未设置
+    const legacy = readBackground(parsed.backgroundKind, parsed.backgroundPath);
+    const light = readBackground(
+      parsed.backgroundLightKind ?? legacy.kind,
+      parsed.backgroundLightPath ?? legacy.path,
+    );
+    const dark = readBackground(parsed.backgroundDarkKind, parsed.backgroundDarkPath);
+    const selection = migrateOnce(
+      MIGRATION_FLAGS.showSelection,
+      parsed.showSelection,
+      DEFAULT_PREFS.showSelection,
+    );
+    const followSystem = migrateOnce(
+      MIGRATION_FLAGS.followSystem,
+      parsed.followSystem,
+      DEFAULT_PREFS.followSystem,
+    );
+    const backgroundSplit = migrateOnce(
+      MIGRATION_FLAGS.backgroundSplit,
+      parsed.backgroundSplit,
+      DEFAULT_PREFS.backgroundSplit,
+    );
+    const prefs: UiPrefs = {
+      showSelection: selection.value,
       navPosition:
         parsed.navPosition === "top" || parsed.navPosition === "left"
           ? parsed.navPosition
           : DEFAULT_PREFS.navPosition,
-      followSystem:
-        typeof parsed.followSystem === "boolean"
-          ? parsed.followSystem
-          : DEFAULT_PREFS.followSystem,
+      followSystem: followSystem.value,
       lightTheme:
         typeof parsed.lightTheme === "string" && parsed.lightTheme
           ? parsed.lightTheme
@@ -120,9 +191,11 @@ function read(): UiPrefs {
           ? parsed.darkTheme
           : DEFAULT_PREFS.darkTheme,
       glassLevel: clampGlassLevel(parsed.glassLevel),
-      // 路径为空时视为未启用，避免残留一个指向空文件的背景类型
-      backgroundKind: backgroundPath ? backgroundKind : "none",
-      backgroundPath,
+      backgroundSplit: backgroundSplit.value,
+      backgroundLightKind: light.kind,
+      backgroundLightPath: light.path,
+      backgroundDarkKind: dark.kind,
+      backgroundDarkPath: dark.path,
       backgroundDim: clampBackgroundDim(parsed.backgroundDim),
       backgroundBlur: clampBackgroundBlur(parsed.backgroundBlur),
       deleteDownloadRecord:
@@ -130,6 +203,15 @@ function read(): UiPrefs {
           ? parsed.deleteDownloadRecord
           : DEFAULT_PREFS.deleteDownloadRecord,
     };
+    // 迁移时把修正后的值写回存档，避免每次启动都靠标记重新纠正
+    if (selection.migrated || followSystem.migrated || backgroundSplit.migrated) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+      } catch {
+        // 写不进去也不影响本次会话
+      }
+    }
+    return prefs;
   } catch {
     // 存储损坏时回到默认值，不影响启动
     return DEFAULT_PREFS;

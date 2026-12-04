@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useUiPrefs } from "../lib/uiPrefs";
+import { useTheme } from "../theme/ThemeProvider";
+import { publishBackgroundMedia, readNaturalSize } from "../lib/backgroundMedia";
 
 /** 图片扩展名 -> MIME，用于把原始字节包成 Blob URL */
 const IMAGE_MIME: Record<string, string> = {
@@ -16,6 +18,9 @@ interface LoadedBackground {
   kind: "image" | "html";
   /** 图片的 Blob URL */
   url?: string;
+  /** 图片原始像素宽高，截取背景区域时要按它还原 object-cover 的绘制矩形 */
+  naturalWidth?: number;
+  naturalHeight?: number;
   /** HTML 源码，交给沙箱 iframe 渲染 */
   html?: string;
 }
@@ -29,11 +34,18 @@ interface LoadedBackground {
  */
 export function BackgroundLayer() {
   const [prefs] = useUiPrefs();
-  const { backgroundKind, backgroundPath, backgroundDim, backgroundBlur } = prefs;
+  const { active } = useTheme();
+  const { backgroundDim, backgroundBlur } = prefs;
+  // 按当前主题的实际深浅色取对应的那套背景。
+  // 未开启「分开设置」时两种模式共用浅色槽位里的那一张；未设置则回落到主题渐变
+  const useDark = prefs.backgroundSplit && active.mode === "dark";
+  const backgroundKind = useDark ? prefs.backgroundDarkKind : prefs.backgroundLightKind;
+  const backgroundPath = useDark ? prefs.backgroundDarkPath : prefs.backgroundLightPath;
   const [loaded, setLoaded] = useState<LoadedBackground | null>(null);
 
   useEffect(() => {
     setLoaded(null);
+    publishBackgroundMedia(null);
     if (backgroundKind === "none" || !backgroundPath) return;
     // 浏览器里没有 Tauri 命令，背景功能只在桌面应用中生效
     if (!isTauri()) return;
@@ -49,20 +61,34 @@ export function BackgroundLayer() {
           const ext = backgroundPath.split(".").pop()?.toLowerCase() ?? "";
           const type = IMAGE_MIME[ext] ?? "image/png";
           objectUrl = URL.createObjectURL(new Blob([bytes], { type }));
-          setLoaded({ kind: "image", url: objectUrl });
+          // 原始尺寸必须先读到才能发布：过渡区要靠它算截取位置，尺寸未知时截出来是错位的
+          const size = await readNaturalSize(objectUrl);
+          if (disposed) return;
+          setLoaded({ kind: "image", url: objectUrl, ...size });
+          publishBackgroundMedia({
+            kind: "image",
+            url: objectUrl,
+            naturalWidth: size.width,
+            naturalHeight: size.height,
+          });
         } else {
           const html = new TextDecoder("utf-8").decode(bytes);
           setLoaded({ kind: "html", html });
+          publishBackgroundMedia({ kind: "html", url: null, naturalWidth: 0, naturalHeight: 0 });
         }
       } catch {
         // 文件被移动或删除时静默回落到主题底色，设置页仍显示原路径便于排查
-        if (!disposed) setLoaded(null);
+        if (!disposed) {
+          setLoaded(null);
+          publishBackgroundMedia(null);
+        }
       }
     }
 
     void load();
     return () => {
       disposed = true;
+      publishBackgroundMedia(null);
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [backgroundKind, backgroundPath]);

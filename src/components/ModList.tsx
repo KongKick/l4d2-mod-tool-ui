@@ -27,6 +27,7 @@ import { ExportZipDialog, useExportProgress } from "./ExportZipDialog";
 import { FilterSelect } from "./FilterSelect";
 import { LoadOrderDialog } from "./LoadOrderDialog";
 import { ModDetailDialog } from "./ModDetailDialog";
+import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { MultiTagSelect } from "./MultiTagSelect";
 import { ParseFailDialog } from "./ParseFailDialog";
 import { RowMoreMenu } from "./RowMoreMenu";
@@ -106,15 +107,19 @@ interface EditingState {
   secondaryText: string;
 }
 
-/** 名称单元格悬停提示：标题、作者、版本、描述、完整路径 */
-function buildTooltip(mod: ModInfo): string {
-  const lines = [mod.fileName];
-  if (mod.title) lines.push(`名称：${mod.title}`);
-  if (mod.author) lines.push(`作者：${mod.author}`);
-  if (mod.version) lines.push(`版本：${mod.version}`);
-  if (mod.desc) lines.push(mod.desc);
-  lines.push(mod.filePath);
-  return lines.join("\n");
+/** 名称单元格悬浮卡片内容：标题、文件名、作者、版本、描述、完整路径 */
+function modCardContent(mod: ModInfo): HoverCardContent {
+  return {
+    icon: mod.location === "workshop" ? "downloads" : "box",
+    title: mod.title || mod.fileName,
+    subtitle: mod.title ? mod.fileName : undefined,
+    rows: [
+      ...(mod.author ? [{ label: "作者", value: mod.author }] : []),
+      ...(mod.version ? [{ label: "版本", value: mod.version }] : []),
+    ],
+    desc: mod.desc || undefined,
+    footer: mod.filePath,
+  };
 }
 
 export function ModList({
@@ -203,6 +208,8 @@ export function ModList({
     placement: "up" | "down";
   } | null>(null);
   const tagPreviewTimer = useRef<number | null>(null);
+  // 名称单元格悬浮卡片：原生 title 会弹出系统黄框，改用共用的毛玻璃卡片
+  const nameCard = useHoverCard();
   // 设置页可以关掉选择列：隐藏后仍保留框选/连选能力，只是不再显示勾选框
   const [prefs] = useUiPrefs();
   const showSelection = prefs.showSelection;
@@ -1435,7 +1442,10 @@ export function ModList({
                           />
                         </td>
                       )}
-                      <td className={cx("name col-first", showSelection && "with-select")} title={buildTooltip(mod)}>
+                      <td
+                        className={cx("name col-first", showSelection && "with-select")}
+                        {...nameCard.bind(modCardContent(mod))}
+                      >
                         <div className="flex min-w-0 flex-col">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate text-[12.5px] font-medium text-ink">
@@ -1667,6 +1677,9 @@ export function ModList({
           </div>,
           document.body,
         )}
+
+      {/* 名称悬浮卡片：portal 到 body，避免被表格滚动容器裁掉 */}
+      {nameCard.node}
 
       {/* 标签悬浮预览：portal 到 body，避免被表格滚动容器裁切；
           pointer-events:none 保证它不会挡住鼠标导致抖动 */}

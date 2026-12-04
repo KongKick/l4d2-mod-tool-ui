@@ -130,7 +130,7 @@ export function Sidebar({
             后端启动中…
           </span>
         )}
-        <p className="px-2.5 pt-1.5 font-mono text-[10px] tracking-wider text-faint/70">v0.1.0</p>
+        <p className="px-2.5 pt-1.5 font-mono text-[10px] tracking-wider text-faint/70">v0.1.1</p>
       </div>
     </aside>
   );

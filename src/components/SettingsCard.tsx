@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   apiGet,
@@ -14,7 +14,7 @@ import {
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { MaintenanceCard } from "./MaintenanceCard";
-import { ConfirmDialog, Panel } from "./ui";
+import { ConfirmDialog, Panel, Switch } from "./ui";
 import { cx } from "../lib/cx";
 import {
   useUiPrefs,
@@ -29,10 +29,17 @@ import {
   GLASS_LEVEL_MIN,
 } from "../lib/uiPrefs";
 import { useTheme } from "../theme/ThemeProvider";
+import { useBackgroundMedia, type BackgroundMedia } from "../lib/backgroundMedia";
 
 /** 背景文件支持的扩展名，与 Rust 端白名单保持一致 */
 const BACKGROUND_IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const BACKGROUND_HTML_EXTENSIONS = ["html", "htm"];
+
+/** 两套背景槽位：开启「分开设置」时才分别展示 */
+const BACKGROUND_SLOTS: { mode: "light" | "dark"; label: string; hint: string }[] = [
+  { mode: "light", label: "浅色模式背景", hint: "浅色主题下生效" },
+  { mode: "dark", label: "深色模式背景", hint: "深色主题下生效" },
+];
 
 /** 从绝对路径取文件名，兼容 Windows 与 POSIX 分隔符 */
 function fileNameOf(path: string): string {
@@ -40,10 +47,85 @@ function fileNameOf(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+/** 标题栏玻璃层完全显现所需的滚动距离（px）：滚过这一段后毛玻璃达到最浓 */
+const HEADER_GLASS_RANGE = 28;
+
+/** 过渡区向下延伸的高度（px）：壁纸在这里由完全不透明渐隐到 0 */
+const HEADER_FADE_HEIGHT = 40;
+
 interface Props {
   config: AppConfig;
   onSaved: (config: AppConfig) => void;
   onNotify: (msg: string) => void;
+  /** 页面标题区：渲染在滚动容器内部并 sticky 吸顶，内容从它下方滑过时被过渡层遮住 */
+  header?: ReactNode;
+}
+
+/** 过渡区要铺的壁纸几何：与 BackgroundLayer 的绘制矩形一一对应 */
+interface BackdropSlice {
+  url: string;
+  /** 壁纸相对吸顶条左上角的偏移与尺寸（已含虚化外扩） */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** 主题色遮罩的盒子：必须等于画布尺寸，渐变才会算出和背景一样的颜色 */
+  dimLeft: number;
+  dimTop: number;
+  dimWidth: number;
+  dimHeight: number;
+  /** 过渡区总高（吸顶条 + 渐隐带），mask 用它定位硬边分界 */
+  bandHeight: number;
+  /** 叠在壁纸上的主题色遮罩浓度（0-1），与 BackgroundLayer 的遮罩保持一致 */
+  dim: number;
+  /** 背景虚化半径（px） */
+  blur: number;
+}
+
+/**
+ * 计算壁纸在视口中的绘制矩形，让过渡区能截到与背景完全重合的像素。
+ *
+ * <p>BackgroundLayer 的结构是：外层绝对定位铺满画布 → 内层按虚化半径向外扩一圈 →
+ * 图片 object-cover 居中裁切，再在画布上叠一层渐变遮罩。这里按同一套规则反推，
+ * 几何必须与 BackgroundLayer 同步：画布尺寸、2×blur 外扩、object-cover 的缩放与居中偏移、
+ * 以及遮罩的渐变盒子（渐变按盒子计算，盒子一变颜色就变）。
+ *
+ * @param canvas 画布（.app-canvas）元素
+ * @param media 当前背景媒体，尺寸未知时返回 null
+ * @param blur 背景虚化半径（px）
+ */
+function computeBackdropSlice(
+  canvas: HTMLElement,
+  media: BackgroundMedia,
+  blur: number,
+): BackdropSlice | null {
+  if (media.kind !== "image" || !media.url || !media.naturalWidth || !media.naturalHeight) {
+    return null;
+  }
+  const canvasRect = canvas.getBoundingClientRect();
+  const boxWidth = canvasRect.width + blur * 4;
+  const boxHeight = canvasRect.height + blur * 4;
+  // object-cover：按较大的一边缩放，超出部分居中裁掉
+  const scale = Math.max(boxWidth / media.naturalWidth, boxHeight / media.naturalHeight);
+  const width = media.naturalWidth * scale;
+  const height = media.naturalHeight * scale;
+  // 外扩后的盒子左上角在画布左上角外侧 blur*2 处；object-cover 再在盒子内居中
+  const boxLeft = canvasRect.left - blur * 2;
+  const boxTop = canvasRect.top - blur * 2;
+  return {
+    url: media.url,
+    left: boxLeft + (boxWidth - width) / 2,
+    top: boxTop + (boxHeight - height) / 2,
+    width,
+    height,
+    dimLeft: canvasRect.left,
+    dimTop: canvasRect.top,
+    dimWidth: canvasRect.width,
+    dimHeight: canvasRect.height,
+    bandHeight: 0,
+    dim: 0,
+    blur,
+  };
 }
 
 /** 数据目录模式的中文标签 */
@@ -54,11 +136,18 @@ const MODE_LABEL: Record<DataDirStatus["mode"], string> = {
   legacy: "旧版目录",
 };
 
-export function SettingsCard({ config, onSaved, onNotify }: Props) {
+export function SettingsCard({ config, onSaved, onNotify, header }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   const { themes } = useTheme();
   const lightThemes = themes.filter((theme) => theme.mode === "light");
   const darkThemes = themes.filter((theme) => theme.mode === "dark");
+  // 滚动容器与标题栏过渡进度：0 = 完全透明，1 = 过渡层完全显现
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const [glassProgress, setGlassProgress] = useState(0);
+  // 背景媒体：设置壁纸时过渡区直接铺壁纸本身，否则回落到毛玻璃
+  const backgroundMedia = useBackgroundMedia();
+  const [backdrop, setBackdrop] = useState<BackdropSlice | null>(null);
   // 数据目录：进入设置页时读取一次，切换只能登记请求、重启后生效
   const [dataDir, setDataDir] = useState<DataDirStatus | null>(null);
   const [dataDirBusy, setDataDirBusy] = useState(false);
@@ -82,6 +171,68 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
       alive = false;
     };
   }, []);
+
+  /**
+   * 滚动进度 -> 标题栏过渡层透明度。
+   *
+   * <p>只在进度变化时才写 state，值本身是 0~1 的连续量，所以滚动过程中每次都会触发一次渲染；
+   * 过渡层只画一张壁纸和一层遮罩，滚动仍然跟手。
+   */
+  const syncGlassProgress = useCallback((top: number) => {
+    const next = Math.min(1, Math.max(0, top / HEADER_GLASS_RANGE));
+    setGlassProgress((prev) => (Math.abs(prev - next) < 0.005 ? prev : next));
+  }, []);
+
+  /** 首次挂载时同步一次：浏览器可能恢复了上次的滚动位置，此时标题栏要直接是过渡态 */
+  useEffect(() => {
+    syncGlassProgress(scrollRef.current?.scrollTop ?? 0);
+  }, [syncGlassProgress]);
+
+  function handleScroll(event: UIEvent<HTMLDivElement>) {
+    syncGlassProgress(event.currentTarget.scrollTop);
+  }
+
+  /**
+   * 量出吸顶条在视口中的位置，换算出要截取的壁纸矩形。
+   *
+   * <p>吸顶条是 sticky 的，位置恒等于容器顶边，所以只需要量一次；
+   * 窗口尺寸或背景设置变化时重新量。
+   */
+  const measureBackdrop = useCallback(() => {
+    const header = headerRef.current;
+    const canvas = header?.closest<HTMLElement>(".app-canvas");
+    if (!header || !canvas || !backgroundMedia) {
+      setBackdrop(null);
+      return;
+    }
+    const slice = computeBackdropSlice(canvas, backgroundMedia, prefs.backgroundBlur);
+    if (!slice) {
+      setBackdrop(null);
+      return;
+    }
+    const rect = header.getBoundingClientRect();
+    setBackdrop({
+      ...slice,
+      // 换算成相对吸顶条左上角的偏移，之后用 position:absolute 摆在带子里
+      left: slice.left - rect.left,
+      top: slice.top - rect.top,
+      dimLeft: slice.dimLeft - rect.left,
+      dimTop: slice.dimTop - rect.top,
+      bandHeight: rect.height + HEADER_FADE_HEIGHT,
+      dim: prefs.backgroundDim / 100,
+    });
+  }, [backgroundMedia, prefs.backgroundBlur, prefs.backgroundDim]);
+
+  useLayoutEffect(() => {
+    measureBackdrop();
+    if (!headerRef.current) return;
+    const observer = new ResizeObserver(() => measureBackdrop());
+    observer.observe(headerRef.current);
+    // 画布尺寸变化（窗口缩放）会让 object-cover 的裁切位置偏移，必须重算
+    const canvas = headerRef.current.closest<HTMLElement>(".app-canvas");
+    if (canvas) observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [measureBackdrop]);
 
   async function refreshDataDir() {
     try {
@@ -162,7 +313,7 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
   }
 
   /** 选择背景文件：图片与 HTML 走同一个选择框，按扩展名决定背景类型 */
-  async function chooseBackground() {
+  async function chooseBackground(mode: "light" | "dark") {
     if (!("__TAURI_INTERNALS__" in window)) {
       onNotify("当前在浏览器页面中，请用桌面应用设置背景");
       return;
@@ -170,7 +321,7 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
     try {
       const picked = await open({
         multiple: false,
-        title: "选择背景文件（图片或 HTML）",
+        title: mode === "dark" ? "选择深色模式背景（图片或 HTML）" : "选择浅色模式背景（图片或 HTML）",
         filters: [
           { name: "背景文件", extensions: [...BACKGROUND_IMAGE_EXTENSIONS, ...BACKGROUND_HTML_EXTENSIONS] },
           { name: "图片", extensions: BACKGROUND_IMAGE_EXTENSIONS },
@@ -180,17 +331,27 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
       if (!picked || typeof picked !== "string") return;
       const ext = picked.split(".").pop()?.toLowerCase() ?? "";
       const kind = BACKGROUND_HTML_EXTENSIONS.includes(ext) ? "html" : "image";
-      setPrefs({ backgroundKind: kind, backgroundPath: picked });
-      onNotify(kind === "html" ? "已应用 HTML 背景" : "已应用图片背景");
+      const label = mode === "dark" ? "深色模式" : prefs.backgroundSplit ? "浅色模式" : "统一";
+      setPrefs(
+        mode === "dark"
+          ? { backgroundDarkKind: kind, backgroundDarkPath: picked }
+          : { backgroundLightKind: kind, backgroundLightPath: picked },
+      );
+      onNotify(`已应用${label}${kind === "html" ? " HTML" : "图片"}背景`);
     } catch (e) {
       onNotify("选择背景失败：" + (e instanceof Error ? e.message : String(e)));
     }
   }
 
-  /** 清除背景，回到主题渐变底色 */
-  function clearBackground() {
-    setPrefs({ backgroundKind: "none", backgroundPath: "" });
-    onNotify("已恢复默认背景");
+  /** 只清除指定模式的背景，另一套保持不动 */
+  function clearBackground(mode: "light" | "dark") {
+    setPrefs(
+      mode === "dark"
+        ? { backgroundDarkKind: "none", backgroundDarkPath: "" }
+        : { backgroundLightKind: "none", backgroundLightPath: "" },
+    );
+    if (mode === "dark") onNotify("已清除深色模式背景");
+    else onNotify(prefs.backgroundSplit ? "已清除浅色模式背景" : "已清除背景");
   }
 
   async function chooseDir() {    if (!("__TAURI_INTERNALS__" in window)) {
@@ -217,8 +378,90 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[680px] flex-col gap-3.5 py-4">
+    /*
+     * -mt-3.5 + 多出的 14px 高度：让滚动容器顶到标题栏下沿。
+     * 否则标题栏与吸顶玻璃之间会留出一条 14px 的背景缝，壁纸下特别明显。
+     */
+    <div
+      ref={scrollRef}
+      onScroll={handleScroll}
+      className="-mt-3.5 h-[calc(100%+0.875rem)] overflow-y-auto"
+    >
+      {/*
+        吸顶标题栏：过渡层是绝对定位的独立一层，透明度由滚动进度驱动。
+        透明时内容直接滑到标题下方，滚过 HEADER_GLASS_RANGE 后过渡层完全显现。
+      */}
+      {header && (
+        <div ref={headerRef} className="sticky top-0 z-20">
+          {backdrop ? (
+            /*
+             * 设了图片壁纸：把壁纸在吸顶位置的像素原样铺过来，吸顶条看上去就是「背景本身」。
+             * 向下多延伸 HEADER_FADE_HEIGHT 并用 mask 渐隐到 0，内容滑入时是淡入壁纸，没有灰带。
+             */
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden"
+              style={{
+                height: backdrop.bandHeight,
+                opacity: glassProgress,
+                // 硬边只到吸顶条底边，往下是渐隐带
+                maskImage: `linear-gradient(to bottom, #000 0, #000 calc(100% - ${HEADER_FADE_HEIGHT}px), transparent 100%)`,
+                WebkitMaskImage: `linear-gradient(to bottom, #000 0, #000 calc(100% - ${HEADER_FADE_HEIGHT}px), transparent 100%)`,
+              }}
+            >
+              <img
+                src={backdrop.url}
+                alt=""
+                className="absolute max-w-none"
+                style={{
+                  left: backdrop.left,
+                  top: backdrop.top,
+                  width: backdrop.width,
+                  height: backdrop.height,
+                  filter: backdrop.blur > 0 ? `blur(${backdrop.blur}px)` : undefined,
+                }}
+              />
+              {/* 主题色遮罩：盒子与画布一致，渐变才算得出和背景相同的颜色 */}
+              <div
+                className="absolute max-w-none"
+                style={{
+                  left: backdrop.dimLeft,
+                  top: backdrop.dimTop,
+                  width: backdrop.dimWidth,
+                  height: backdrop.dimHeight,
+                  background:
+                    "linear-gradient(152deg, var(--bg-a) 0%, var(--bg-b) 46%, var(--bg-c) 100%)",
+                  opacity: backdrop.dim,
+                }}
+              />
+            </div>
+          ) : (
+            /*
+             * 未设壁纸（或 HTML 壁纸，截不到像素）：回落到毛玻璃。
+             * 向下多延伸一段并用 mask 渐隐到 0，模糊区是连续衰减的一条带子，没有硬边。
+             */
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 bottom-[-24px]"
+              style={{
+                opacity: glassProgress,
+                // 浓度与 .titlebar 对齐（默认 72%），标题栏与吸顶条连成同一片玻璃，顶部不出现接缝
+                background:
+                  "color-mix(in srgb, var(--shell-bg) calc(var(--glass-level) * 0.72), transparent)",
+                backdropFilter: "blur(var(--blur-lg)) var(--vibrancy)",
+                WebkitBackdropFilter: "blur(var(--blur-lg)) var(--vibrancy)",
+                maskImage:
+                  "linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%)",
+                WebkitMaskImage:
+                  "linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%)",
+              }}
+            />
+          )}
+          <div className="relative px-1 pt-3.5 pb-3.5">{header}</div>
+        </div>
+      )}
+
+      <div className="mx-auto flex w-full max-w-[680px] flex-col gap-3.5 pt-4 pb-4">
         <Panel padded className="gap-5 p-6">
           <div className="flex items-start gap-3">
             <span className="tile h-10 w-10 text-[var(--accent)]">
@@ -555,7 +798,8 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
             onChange={(next) => setPrefs({ glassLevel: next })}
           />
 
-          {/* 软件背景：图片按 cover 铺满，HTML 放在沙箱 iframe 里渲染 */}
+          {/* 软件背景：可统一设置一张，也可按浅色 / 深色分别设置；
+              图片按 cover 铺满，HTML 放在沙箱 iframe 里渲染 */}
           <div className="flex flex-col gap-3 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
             <div className="flex items-start gap-4">
               <div className="min-w-0 flex-1">
@@ -564,42 +808,79 @@ export function SettingsCard({ config, onSaved, onNotify }: Props) {
                   用本地图片或 HTML 文件铺满整个窗口。HTML 建议把样式与脚本内联，外部相对路径的资源不会加载；脚本在沙箱中运行，无法访问应用数据。
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {prefs.backgroundKind !== "none" && (
-                  <GlassButton size="sm" variant="ghost" onClick={clearBackground}>
-                    清除
-                  </GlassButton>
-                )}
-                <GlassButton size="sm" variant="glass" onClick={chooseBackground}>
-                  <Icon name="image" size={13} />
-                  选择文件
-                </GlassButton>
-              </div>
+              <Switch
+                checked={prefs.backgroundSplit}
+                onChange={(next) => {
+                  setPrefs({ backgroundSplit: next });
+                  onNotify(next ? "已改为分别设置浅色 / 深色背景" : "已改为统一使用一张背景");
+                }}
+                label="分开设置"
+                title="分开设置浅色与深色模式背景"
+              />
             </div>
 
-            {prefs.backgroundKind === "none" || !prefs.backgroundPath ? (
-              <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line-strong bg-[var(--inset)] px-3 py-2.5">
-                <Icon name="image" size={14} className="shrink-0 text-faint" />
-                <span className="text-[11.5px] text-faint">
-                  当前使用主题渐变背景，支持 png / jpg / webp / gif / bmp / html
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 rounded-[10px] border border-line bg-[var(--inset)] px-3 py-2.5">
-                <Icon name="image" size={14} className="shrink-0 text-[var(--accent)]" />
-                <span className="shrink-0 rounded-[5px] border border-line px-1.5 py-0.5 text-[10px] text-dim">
-                  {prefs.backgroundKind === "html" ? "HTML" : "图片"}
-                </span>
-                <span
-                  className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink"
-                  title={prefs.backgroundPath}
-                >
-                  {fileNameOf(prefs.backgroundPath)}
-                </span>
-              </div>
-            )}
+            {(() => {
+              // 不分开设置时只显示一行，复用浅色槽位作为「统一背景」
+              const slots = prefs.backgroundSplit
+                ? BACKGROUND_SLOTS
+                : [
+                    { mode: "light" as const, label: "统一背景", hint: "浅色与深色模式共用" },
+                  ];
+              return slots.map((slot) => {
+                const kind = slot.mode === "dark" ? prefs.backgroundDarkKind : prefs.backgroundLightKind;
+                const path = slot.mode === "dark" ? prefs.backgroundDarkPath : prefs.backgroundLightPath;
+                const applied = kind !== "none" && path !== "";
+                return (
+                  <div key={slot.mode} className="flex flex-col gap-2">
+                    <div className="flex items-center gap-2">
+                      <Icon
+                        name={slot.mode === "dark" ? "eyeOff" : "eye"}
+                        size={13}
+                        className="shrink-0 text-faint"
+                      />
+                      <span className="text-[11.5px] font-medium text-dim">{slot.label}</span>
+                      <span className="text-[10.5px] text-faint">{slot.hint}</span>
+                      <span className="ml-auto flex items-center gap-2">
+                        {applied && (
+                          <GlassButton size="sm" variant="ghost" onClick={() => clearBackground(slot.mode)}>
+                            清除
+                          </GlassButton>
+                        )}
+                        <GlassButton size="sm" variant="glass" onClick={() => chooseBackground(slot.mode)}>
+                          <Icon name="image" size={13} />
+                          选择文件
+                        </GlassButton>
+                      </span>
+                    </div>
 
-            {prefs.backgroundKind !== "none" && prefs.backgroundPath && (
+                    {applied ? (
+                      <div className="flex items-center gap-2 rounded-[10px] border border-line bg-[var(--inset)] px-3 py-2.5">
+                        <Icon name="image" size={14} className="shrink-0 text-[var(--accent)]" />
+                        <span className="shrink-0 rounded-[5px] border border-line px-1.5 py-0.5 text-[10px] text-dim">
+                          {kind === "html" ? "HTML" : "图片"}
+                        </span>
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink"
+                          title={path}
+                        >
+                          {fileNameOf(path)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line-strong bg-[var(--inset)] px-3 py-2.5">
+                        <Icon name="image" size={14} className="shrink-0 text-faint" />
+                        <span className="text-[11.5px] text-faint">
+                          未设置，使用主题渐变背景；支持 png / jpg / webp / gif / bmp / html
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()}
+
+            {(prefs.backgroundLightKind !== "none" ||
+              (prefs.backgroundSplit && prefs.backgroundDarkKind !== "none")) && (
               <>
                 <SliderRow
                   bare
