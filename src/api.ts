@@ -265,9 +265,47 @@ export interface RecycleRestoreResult {
   messages: string[];
 }
 
+/** 回收站条目内文件 */
+export interface RecyclePayloadFile {
+  name: string;
+  size: number;
+  sidecar: boolean;
+}
+
+/** 回收站 Mod 清单信息 */
+export interface RecycleModInfo {
+  primaryTag: string;
+  secondaryTags: string[];
+  hidden: boolean;
+  loadOrderValue: string | null;
+  loadOrderIndex: number | null;
+}
+
+/** 回收站快照清单信息 */
+export interface RecycleSnapshotInfo {
+  snapshotId: string;
+  name: string;
+  type: string | null;
+  createdAt: string | null;
+  itemCount: number;
+  hasAddonList: boolean;
+}
+
+/** 回收站条目详情：基础字段同列表，额外携带清单内专属数据 */
+export interface RecycleItemDetail extends RecycleItem {
+  files: RecyclePayloadFile[] | null;
+  mod: RecycleModInfo | null;
+  snapshot: RecycleSnapshotInfo | null;
+}
+
 export function listRecycle(kind?: RecycleKind): Promise<RecycleItem[]> {
   const query = kind ? `?kind=${kind}` : "";
   return apiGet<RecycleItem[]>(`/api/v1/recycle${query}`);
+}
+
+/** 读取单个条目详情 */
+export function getRecycleDetail(id: string): Promise<RecycleItemDetail> {
+  return apiGet<RecycleItemDetail>(`/api/v1/recycle/${encodeURIComponent(id)}`);
 }
 
 /** 恢复预检：只计算目标位置与冲突，不改动磁盘 */
@@ -996,4 +1034,26 @@ export function restoreProblemScan(): Promise<ProblemScanSession> {
 
 export function launchL4D2(): Promise<boolean> {
   return apiPost<boolean>("/api/v1/tools/problem-scan/launch", {});
+}
+
+// ==================== 版本检查 ====================
+
+/** 后端版本检查状态：pending 线程仍在请求 / ok 已拿到版本号 / error 网络不可达或超时 */
+export type UpdateCheckState = "pending" | "ok" | "error";
+
+export interface UpdateCheckResult {
+  state: UpdateCheckState;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  message: string | null;
+}
+
+/** 读取后端启动时自动检查的结果，不触发网络请求 */
+export function getUpdateCheckResult(): Promise<UpdateCheckResult> {
+  return apiGet<UpdateCheckResult>("/api/v1/update/check");
+}
+
+/** 让后端立即重新检查（最长约 8 秒超时，超时返回 error） */
+export function refreshUpdateCheck(): Promise<UpdateCheckResult> {
+  return apiPost<UpdateCheckResult>("/api/v1/update/refresh", {});
 }

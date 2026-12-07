@@ -15,10 +15,12 @@ import {
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
+import { RecycleDetailDialog } from "./RecycleDetailDialog";
 import {
   CheckBox,
   ConfirmDialog,
   EmptyState,
+  HighlightText,
   Modal,
   ModalField,
   Panel,
@@ -29,6 +31,12 @@ import {
 import { cx } from "../lib/cx";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { useUiPrefs } from "../lib/uiPrefs";
+import { matchText, type SearchField } from "../lib/textSearch";
+import {
+  RECYCLE_KIND_CLASS,
+  RECYCLE_KIND_LABEL,
+  recycleLocationLabel,
+} from "../lib/recycleMeta";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -36,25 +44,34 @@ interface Props {
   onRestored: () => void;
 }
 
-/** 类型徽章与文案 */
-const KIND_LABEL: Record<RecycleKind, string> = {
-  mod: "Mod",
-  snapshot: "快照",
-  backup: "备份",
+/**
+ * 可搜字段目录：按条目类型声明，搜索与高亮只遍历对应类型的字段。
+ *
+ * <p>以后回收站新增类型（如备份、工坊缓存等）时只在这里补一组字段；
+ * Record<RecycleKind, …> 会强制新类型补齐配置，匹配与高亮逻辑不用改。
+ */
+const SEARCH_FIELDS: Record<RecycleKind, SearchField<RecycleItem>[]> = {
+  mod: [
+    { label: "Mod 名", text: (item) => item.title },
+    { label: "文件名", text: (item) => item.originalName },
+  ],
+  snapshot: [
+    { label: "快照名", text: (item) => item.title },
+    { label: "快照 ID", text: (item) => item.originalName },
+  ],
+  backup: [
+    { label: "名称", text: (item) => item.title },
+    { label: "文件名", text: (item) => item.originalName },
+  ],
 };
 
-const KIND_CLASS: Record<RecycleKind, string> = {
-  mod: "badge",
-  snapshot: "badge badge-violet",
-  backup: "badge badge-warn",
-};
+/** 取条目所属类型的可搜字段；未知类型不参与搜索 */
+function searchFieldsOf(item: RecycleItem): SearchField<RecycleItem>[] {
+  return SEARCH_FIELDS[item.kind] ?? [];
+}
 
-/** 原位置文案 */
-const LOCATION_LABEL: Record<string, string> = {
-  root: "addons 根目录",
-  disabled: "disabled 目录",
-  workshop: "创意工坊",
-};
+/** 搜索框提示：覆盖当前回收站支持的条目类型 */
+const SEARCH_PLACEHOLDER = "搜索 Mod 名 / 文件名 / 快照名…";
 
 /** 冲突策略选项 */
 const STRATEGY_OPTIONS: { value: RecycleConflictStrategy; label: string; hint: string }[] = [
@@ -72,17 +89,14 @@ function formatTime(value: string): string {
 
 /** 名称单元格悬浮卡片内容：类型、原名、原位置、大小、删除时间、完整路径 */
 function recycleCardContent(item: RecycleItem): HoverCardContent {
-  const location =
-    item.kind === "mod"
-      ? (LOCATION_LABEL[item.originalLocation ?? ""] ?? item.originalLocation ?? "—")
-      : "快照目录";
+  const title = item.title || item.originalName;
   return {
     icon: item.kind === "snapshot" ? "layers" : "trash",
-    title: item.title,
-    subtitle: item.originalName !== item.title ? item.originalName : undefined,
+    title,
+    subtitle: item.originalName !== title ? item.originalName : undefined,
     rows: [
-      { label: "类型", value: KIND_LABEL[item.kind] ?? item.kind },
-      { label: "原位置", value: location },
+      { label: "类型", value: RECYCLE_KIND_LABEL[item.kind] ?? item.kind },
+      { label: "原位置", value: recycleLocationLabel(item.kind, item.originalLocation) },
       { label: "大小", value: formatSize(item.sizeBytes) },
       { label: "删除时间", value: formatTime(item.deletedAt) },
       ...(item.corrupt ? [{ label: "状态", value: item.error ?? "条目已损坏" }] : []),
@@ -95,6 +109,8 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   const [items, setItems] = useState<RecycleItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [kindFilter, setKindFilter] = useState<"" | RecycleKind>("");
+  // 搜索词：与类型筛选正交，切换类型时保留关键字
+  const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   // 表格滚动容器：既是框选的定位父级，也是事件源
@@ -116,6 +132,8 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   // 彻底删除 / 清空确认
   const [purgeTargets, setPurgeTargets] = useState<string[]>([]);
   const [emptyConfirm, setEmptyConfirm] = useState(false);
+  // 详情弹窗：只记条目 ID，详情数据由弹窗自己按需拉取
+  const [detailId, setDetailId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -133,28 +151,43 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
     void load();
   }, [load]);
 
-  // 筛选或刷新后清理已不存在的选中项
-  const filtered = items ?? [];
+  // 当前类型范围的全部条目（类型筛选由接口完成）与关键词过滤后的可见条目
+  const itemsInScope = useMemo(() => items ?? [], [items]);
+  const visible = useMemo(
+    () =>
+      search.trim()
+        ? itemsInScope.filter((item) => matchText(item, search, searchFieldsOf(item)))
+        : itemsInScope,
+    [itemsInScope, search],
+  );
+
+  // 筛选、搜索或刷新后清理已不可见的选中项，保证批量操作只作用于当前看到的数据
   useEffect(() => {
     setSelected((prev) => {
-      const alive = new Set(filtered.map((item) => item.id));
+      const alive = new Set(visible.map((item) => item.id));
       const next = new Set([...prev].filter((id) => alive.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [filtered]);
+  }, [visible]);
 
+  // totals 用于「清空回收站」等全量操作；visibleTotals 用于表头展示当前筛选结果
   const totals = useMemo(() => {
-    const bytes = filtered.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
-    return { count: filtered.length, bytes };
-  }, [filtered]);
+    const bytes = itemsInScope.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+    return { count: itemsInScope.length, bytes };
+  }, [itemsInScope]);
 
-  const allSelected = filtered.length > 0 && filtered.every((item) => selected.has(item.id));
+  const visibleTotals = useMemo(() => {
+    const bytes = visible.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+    return { count: visible.length, bytes };
+  }, [visible]);
+
+  const allSelected = visible.length > 0 && visible.every((item) => selected.has(item.id));
 
   // 与 Mod 库同一套交互：空白拖拽框选、Shift 连选、Ctrl 反选、Esc 还原
   const marquee = useMarqueeSelect({
     containerRef: scrollRef,
     rowSelector: "tbody tr[data-row-key]",
-    orderedKeys: filtered.map((item) => item.id),
+    orderedKeys: visible.map((item) => item.id),
     selected,
     onChange: setSelected,
     enabled: true,
@@ -170,7 +203,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   }
 
   function toggleSelectAll() {
-    setSelected(allSelected ? new Set() : new Set(filtered.map((item) => item.id)));
+    setSelected(allSelected ? new Set() : new Set(visible.map((item) => item.id)));
   }
 
   /** 打开恢复流程：先算计划，再决定是否提示冲突 */
@@ -279,9 +312,9 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
         meta={
           items && (
             <span className="flex h-[18px] items-center gap-2.5 whitespace-nowrap">
-              <span>共 {totals.count} 项</span>
+              <span>共 {visibleTotals.count} 项</span>
               <span className="text-faint/60">|</span>
-              <span>占用 {formatSize(totals.bytes)}</span>
+              <span>占用 {formatSize(visibleTotals.bytes)}</span>
               {selected.size > 0 && (
                 <span className="text-[var(--accent)]">已选 {selected.size}</span>
               )}
@@ -315,7 +348,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
             <GlassButton
               size="sm"
               onClick={() => setEmptyConfirm(true)}
-              disabled={filtered.length === 0 || busy}
+              disabled={totals.count === 0 || busy}
             >
               清空回收站
             </GlassButton>
@@ -329,6 +362,34 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
 
       {/* 筛选条 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
+        {/* 搜索：命中字段由 SEARCH_FIELDS 按条目类型声明，支持多关键词（空格分隔） */}
+        <div className="relative w-[220px] shrink-0">
+          <Icon
+            name="search"
+            size={13}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
+          />
+          <input
+            className={cx("field pl-8", search ? "pr-8" : "pr-3")}
+            placeholder={SEARCH_PLACEHOLDER}
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setSearch("");
+            }}
+          />
+          {search && (
+            <button
+              type="button"
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[5px] p-0.5 text-faint transition-colors hover:text-ink"
+              title="清空搜索"
+              aria-label="清空搜索"
+              onClick={() => setSearch("")}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </div>
         <Segmented
           value={kindFilter}
           onChange={(value) => setKindFilter(value as "" | RecycleKind)}
@@ -342,7 +403,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
           删除的数据先进入回收站，只有彻底删除才会释放磁盘空间
         </span>
         {/* 关闭勾选列后表头没有全选入口，在筛选条补一个，作用于当前筛选结果 */}
-        {!showSelection && filtered.length > 0 && (
+        {!showSelection && visible.length > 0 && (
           <button
             type="button"
             className={cx(
@@ -370,7 +431,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
           </div>
         )}
 
-        {items !== null && filtered.length === 0 && (
+        {items !== null && itemsInScope.length === 0 && (
           <EmptyState
             icon="trash"
             title="回收站是空的"
@@ -378,7 +439,20 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
           />
         )}
 
-        {filtered.length > 0 && (
+        {items !== null && itemsInScope.length > 0 && visible.length === 0 && (
+          <EmptyState
+            icon="search"
+            title="没有匹配的条目"
+            desc={`没有名称或文件名包含「${search.trim()}」的回收站条目，换个关键词试试。`}
+            action={
+              <GlassButton size="sm" variant="ghost" onClick={() => setSearch("")}>
+                清空搜索
+              </GlassButton>
+            }
+          />
+        )}
+
+        {visible.length > 0 && (
           <table className={cx("data-table", marquee && "is-marquee")}>
             <colgroup>
               {showSelection && <col className="w-8" />}
@@ -387,7 +461,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
               <col className="w-[128px]" />
               <col className="w-[92px]" />
               <col className="w-[140px]" />
-              <col className="w-[150px]" />
+              <col className="w-[184px]" />
             </colgroup>
             <thead>
               <tr>
@@ -410,9 +484,13 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((item) => {
+              {visible.map((item) => {
                 const isSelected = selected.has(item.id);
                 const kind = item.kind;
+                // 与 Mod 库一致：Mod 名称在上，原始文件名在下；快照为名称 + 快照 ID
+                const title = item.title || item.originalName;
+                const secondary =
+                  item.error ?? (item.originalName !== title ? item.originalName : null);
                 return (
                   <tr
                     key={item.id}
@@ -424,7 +502,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
                         <CheckBox
                           checked={isSelected}
                           onChange={() => toggleSelect(item.id)}
-                          aria-label={`选择 ${item.title}`}
+                          aria-label={`选择 ${title}`}
                         />
                       </td>
                     )}
@@ -434,30 +512,41 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
                     >
                       <div className="flex min-w-0 flex-col">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate text-[12.5px] font-medium text-ink">{item.title}</span>
+                          <span className="truncate text-[12.5px] font-medium text-ink">
+                            <HighlightText text={title} query={search} />
+                          </span>
                           {item.corrupt && (
                             <span className="shrink-0 rounded-[4px] border border-[color-mix(in_srgb,var(--danger)_35%,transparent)] px-1 py-px text-[9.5px] leading-none text-[var(--danger)]">
                               已损坏
                             </span>
                           )}
                         </div>
-                        <span className="truncate font-mono text-[10.5px] text-faint">
-                          {item.error ?? item.originalName}
-                        </span>
+                        {secondary && (
+                          <span className="truncate font-mono text-[10.5px] text-faint">
+                            <HighlightText text={secondary} query={search} />
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td>
-                      <span className={KIND_CLASS[kind] ?? "badge"}>{KIND_LABEL[kind] ?? kind}</span>
+                      <span className={RECYCLE_KIND_CLASS[kind] ?? "badge"}>
+                        {RECYCLE_KIND_LABEL[kind] ?? kind}
+                      </span>
                     </td>
                     <td className="text-[11.5px] text-dim">
-                      {kind === "mod"
-                        ? (LOCATION_LABEL[item.originalLocation ?? ""] ?? item.originalLocation ?? "—")
-                        : "快照目录"}
+                      {recycleLocationLabel(kind, item.originalLocation)}
                     </td>
                     <td className="num">{formatSize(item.sizeBytes)}</td>
                     <td className="text-[11.5px] text-dim">{formatTime(item.deletedAt)}</td>
                     <td className="pr-4">
                       <div className="flex items-center justify-end gap-1">
+                        <RowAction
+                          onClick={() => setDetailId(item.id)}
+                          title="查看详情"
+                          className="px-1.5"
+                        >
+                          详情
+                        </RowAction>
                         <RowAction
                           onClick={() => void startRestore([item.id])}
                           disabled={busy || item.corrupt}
@@ -487,6 +576,9 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
 
       {/* 名称悬浮卡片：portal 到 body，避免被表格滚动容器裁掉 */}
       {nameCard.node}
+
+      {/* 条目详情：基础信息 + 标签 / addonlist / 快照元数据 / 文件清单 */}
+      {detailId && <RecycleDetailDialog id={detailId} onClose={() => setDetailId(null)} />}
 
       {/* 恢复弹窗：计划 + 冲突策略 + 可选自定义目录 */}
       {restoreOpen && (

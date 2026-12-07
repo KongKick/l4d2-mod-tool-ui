@@ -12,6 +12,7 @@ import { RecyclePanel } from "./components/RecyclePanel";
 import { WorkshopPanel } from "./components/WorkshopPanel";
 import { DownloadPanel } from "./components/DownloadPanel";
 import { ToolboxPanel } from "./components/ToolboxPanel";
+import { AboutPanel } from "./components/AboutPanel";
 import { ThemePanel } from "./components/ThemePanel";
 import { Toast, type ToastPayload } from "./components/Toast";
 import { BackgroundLayer } from "./components/BackgroundLayer";
@@ -20,6 +21,8 @@ import { TitleBar, ResizeHandles } from "./components/TitleBar";
 import { Icon, type IconName } from "./components/Icon";
 import { useUiPrefs } from "./lib/uiPrefs";
 import { useActiveDownloadCount } from "./lib/useActiveDownloadCount";
+import { APP_VERSION } from "./lib/appMeta";
+import { syncStartupCheck } from "./lib/updateCheck";
 
 type View =
   | "mods"
@@ -29,7 +32,8 @@ type View =
   | "downloads"
   | "conflicts"
   | "recycle"
-  | "tools";
+  | "tools"
+  | "about";
 
 const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "mods", label: "Mod 库", caption: "浏览、筛选与启停", icon: "grid" },
@@ -41,6 +45,14 @@ const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "recycle", label: "回收站", caption: "恢复或彻底删除", icon: "trash" },
   { id: "tools", label: "工具箱", caption: "VPK 与诊断工具", icon: "wrench" },
 ];
+
+/** 「关于」不进导航栏，只从设置页进入，但标题区仍需要它的标题文案 */
+const ABOUT_TAB: { id: View; label: string; caption: string; icon: IconName } = {
+  id: "about",
+  label: "关于",
+  caption: "版本信息与项目说明",
+  icon: "info",
+};
 
 /** 侧栏分组：内容管理 / 诊断工具，减少单组条目数 */
 const SECTIONS: SidebarSection[] = [
@@ -132,6 +144,22 @@ function App() {
     };
   }, []);
 
+  // 启动后同步后端已经跑完的版本检查：后端在线程池里查 GitHub，
+  // 前台只轮询结果，不在 WebView 里直连 GitHub（部分网络环境下会长时间卡住）
+  useEffect(() => {
+    let cancelled = false;
+    void syncStartupCheck(APP_VERSION, (result) => {
+      if (cancelled) return;
+      if (result.status === "newer") {
+        notify(`发现新版本 ${result.latest}（当前 ${result.current}）`);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // 监听原生拖拽：enter/over 显示遮罩，drop 拿绝对路径交给 Java 导入
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
@@ -203,6 +231,19 @@ function App() {
     setShowSettings(false);
   }
 
+  /** 设置开关：处在关于页时点击只回到设置卡片，再点一次才真正关闭 */
+  function toggleSettings() {
+    if (showSettings && view === "about") {
+      setView("mods");
+      return;
+    }
+    setShowSettings((prev) => {
+      const next = !prev;
+      if (next) setView("mods");
+      return next;
+    });
+  }
+
   /** 从 Mod 列表跳转到当前软件的工坊页，并打开对应工坊详情 */
   function openWorkshopPage(id: string) {
     setWorkshopFocus(id);
@@ -211,8 +252,20 @@ function App() {
 
   // 未设置目录，或用户主动点“设置”时，显示设置页
   const missingAddonDir = config !== null && !config.addonDir;
-  const showSettingsPage = missingAddonDir || (config !== null && showSettings);
-  const currentTab = TABS.find((tab) => tab.id === view) ?? TABS[0];
+  // 关于页只能从设置页进入；目录缺失时不允许切走，否则会绕过引导
+  const showAboutPage = !missingAddonDir && showSettings && view === "about";
+  const showSettingsPage =
+    missingAddonDir || (config !== null && showSettings && view !== "about");
+  const currentTab =
+    view === "about" ? ABOUT_TAB : (TABS.find((tab) => tab.id === view) ?? TABS[0]);
+
+  /** 设置页标题区：关于页沿用同一套文案位置，只是换成「关于」 */
+  const headerCaption = showAboutPage
+    ? ABOUT_TAB.caption
+    : showSettingsPage
+      ? "本地存储与游戏目录"
+      : currentTab.caption;
+  const headerTitle = showAboutPage ? ABOUT_TAB.label : showSettingsPage ? "设置" : currentTab.label;
 
   /**
    * 页面标题区：用渲染函数而不是内部组件。
@@ -225,13 +278,24 @@ function App() {
       <header className="flex shrink-0 items-end justify-between gap-4 px-1 pt-1">
         <div className="min-w-0">
           <p className="mb-1 text-[10.5px] font-semibold tracking-[0.16em] text-faint uppercase">
-            {showSettingsPage ? "本地存储与游戏目录" : currentTab.caption}
+            {headerCaption}
           </p>
           <h1 className="truncate text-[22px] leading-tight font-semibold text-ink">
-            {showSettingsPage ? "设置" : currentTab.label}
+            {headerTitle}
           </h1>
         </div>
         <div className="flex min-w-0 items-center gap-2">
+          {/* 关于页是从设置页钻进来的二级页面，必须给出显式返回入口 */}
+          {showAboutPage && (
+            <button
+              className="btn btn-glass btn-sm shrink-0"
+              onClick={() => setView("mods")}
+              title="返回设置"
+            >
+              <Icon name="chevron" size={13} className="rotate-180" />
+              返回设置
+            </button>
+          )}
           <TopbarMeta>
             <Icon name="folder" size={13} className="shrink-0 text-faint" />
             <span
@@ -261,13 +325,16 @@ function App() {
   function renderContent() {
     return (
       <div className="min-h-0 flex-1">
-        {showSettingsPage && config ? (
+        {showAboutPage ? (
+          <AboutPanel onNotify={notify} />
+        ) : showSettingsPage && config ? (
           /* 设置页的标题区要跟着内容一起滚并吸顶，所以传进去由滚动容器渲染 */
           <SettingsCard
             config={config}
             onSaved={handleSaved}
             onNotify={notify}
             header={renderPageHeader()}
+            onOpenAbout={() => setView("about")}
           />
         ) : view === "snapshots" ? (
           <SnapshotPanel onNotify={notify} onRestored={() => setRefreshKey((k) => k + 1)} />
@@ -330,13 +397,14 @@ function App() {
           <div className="flex min-w-0 flex-1 flex-col gap-3.5">
             <TopNav
               sections={sections}
-              activeId={showSettingsPage ? null : view}
+              activeId={showSettingsPage || showAboutPage ? null : view}
               disabled={config === null}
               onSelect={(id) => selectView(id as View)}
               onOpenTheme={() => setShowTheme(true)}
-              onToggleSettings={() => setShowSettings((prev) => !prev)}
-              settingsActive={showSettingsPage}
+              onToggleSettings={toggleSettings}
+              settingsActive={showSettingsPage || showAboutPage}
               backendReady={config !== null}
+              onNotify={notify}
             />
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
               {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
@@ -348,13 +416,14 @@ function App() {
           <>
             <Sidebar
               sections={sections}
-              activeId={showSettingsPage ? null : view}
+              activeId={showSettingsPage || showAboutPage ? null : view}
               disabled={config === null}
               onSelect={(id) => selectView(id as View)}
               onOpenTheme={() => setShowTheme(true)}
-              onToggleSettings={() => setShowSettings((prev) => !prev)}
-              settingsActive={showSettingsPage}
+              onToggleSettings={toggleSettings}
+              settingsActive={showSettingsPage || showAboutPage}
               backendReady={config !== null}
+              onNotify={notify}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-3.5">
               {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}

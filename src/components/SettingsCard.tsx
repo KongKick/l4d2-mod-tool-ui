@@ -29,6 +29,7 @@ import {
   GLASS_LEVEL_MIN,
 } from "../lib/uiPrefs";
 import { useTheme } from "../theme/ThemeProvider";
+import { APP_VERSION } from "../lib/appMeta";
 import { useBackgroundMedia, type BackgroundMedia } from "../lib/backgroundMedia";
 
 /** 背景文件支持的扩展名，与 Rust 端白名单保持一致 */
@@ -59,6 +60,8 @@ interface Props {
   onNotify: (msg: string) => void;
   /** 页面标题区：渲染在滚动容器内部并 sticky 吸顶，内容从它下方滑过时被过渡层遮住 */
   header?: ReactNode;
+  /** 跳转到关于页 */
+  onOpenAbout: () => void;
 }
 
 /** 过渡区要铺的壁纸几何：与 BackgroundLayer 的绘制矩形一一对应 */
@@ -136,7 +139,7 @@ const MODE_LABEL: Record<DataDirStatus["mode"], string> = {
   legacy: "旧版目录",
 };
 
-export function SettingsCard({ config, onSaved, onNotify, header }: Props) {
+export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   const { themes } = useTheme();
   const lightThemes = themes.filter((theme) => theme.mode === "light");
@@ -908,6 +911,32 @@ export function SettingsCard({ config, onSaved, onNotify, header }: Props) {
                 />
               </>
             )}
+          </div>
+        </Panel>
+
+        {/* 关于：只做入口，详情在独立的关于页 */}
+        <Panel padded className="gap-4 p-6">
+          <div className="flex items-start gap-3">
+            <span className="tile h-10 w-10 text-[var(--accent)]">
+              <Icon name="info" size={19} />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-ink">关于</h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-dim">
+                查看版本信息、开源协议与仓库入口，也可以在这里检查更新。
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+            <span className="min-w-0">
+              <span className="block text-[12.5px] font-semibold text-ink">版本与项目说明</span>
+              <span className="mt-0.5 block font-mono text-[11px] text-faint">v{APP_VERSION}</span>
+            </span>
+            <GlassButton size="sm" variant="glass" onClick={onOpenAbout} className="shrink-0">
+              打开关于
+              <Icon name="chevron" size={13} />
+            </GlassButton>
           </div>
         </Panel>
       </div>

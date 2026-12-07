@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
+import { useCallback, useState } from "react";
 import { BrandMark } from "./BrandMark";
 import { Icon, type IconName } from "./Icon";
 import { cx } from "../lib/cx";
+import { APP_VERSION, RELEASES_URL } from "../lib/appMeta";
+import { checkForUpdate, useUpdateNotice } from "../lib/updateCheck";
+import { openExternal } from "../lib/openExternal";
 
 /** 侧栏导航项定义 */
 export interface SidebarItem {
@@ -32,6 +36,8 @@ interface Props {
   settingsActive: boolean;
   /** 后端就绪状态：null 表示连接中 */
   backendReady: boolean;
+  /** 统一提示入口：版本号旁的检查更新需要反馈结果 */
+  onNotify: (msg: string) => void;
 }
 
 /**
@@ -49,7 +55,30 @@ export function Sidebar({
   onToggleSettings,
   settingsActive,
   backendReady,
+  onNotify,
 }: Props) {
+  const [checking, setChecking] = useState(false);
+  const hasUpdate = useUpdateNotice(APP_VERSION);
+
+  /** 版本号旁的刷新：静默检查，只通过 toast 反馈结果 */
+  const handleCheckUpdate = useCallback(async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const result = await checkForUpdate(APP_VERSION);
+      if (result.status === "newer") {
+        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}），已为你打开下载页`);
+        void openExternal(result.url);
+      } else if (result.status === "latest") {
+        onNotify(`已是最新版本（${result.current}）`);
+      } else {
+        onNotify("检查更新失败，已为你打开 Releases 页面");
+        void openExternal(RELEASES_URL);
+      }
+    } finally {
+      setChecking(false);
+    }
+  }, [checking, onNotify]);
   return (
     <aside className="glass-panel sidebar-edge relative flex h-full w-[218px] shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]">
       {/* 品牌区 */}
@@ -130,7 +159,26 @@ export function Sidebar({
             后端启动中…
           </span>
         )}
-        <p className="px-2.5 pt-1.5 font-mono text-[10px] tracking-wider text-faint/70">v0.1.1</p>
+        <div className="flex items-center gap-1.5 px-2.5 pt-1.5">
+          <span className="relative font-mono text-[10px] tracking-wider text-faint/70">
+            v{APP_VERSION}
+            {/* 有新版本时在版本号右上角点一个红点，绝对定位不占布局宽度 */}
+            {hasUpdate && <span className="update-dot" title="发现新版本" />}
+          </span>
+          <button
+            className={cx(
+              "grid h-4 w-4 shrink-0 place-items-center rounded-[4px] text-faint/70 transition-colors",
+              "hover:bg-[var(--card-bg-soft)] hover:text-[var(--accent)]",
+              checking && "pointer-events-none",
+            )}
+            onClick={() => void handleCheckUpdate()}
+            title={checking ? "正在检查更新…" : "检查更新"}
+            aria-label="检查更新"
+            disabled={checking}
+          >
+            <Icon name="refresh" size={11} className={checking ? "animate-spin" : undefined} />
+          </button>
+        </div>
       </div>
     </aside>
   );
@@ -189,7 +237,31 @@ export function TopNav({
   onToggleSettings,
   settingsActive,
   backendReady,
+  onNotify,
 }: Props) {
+  const [checking, setChecking] = useState(false);
+  // 顶栏布局不显示版本号，红点改标在刷新按钮右上角
+  const hasUpdate = useUpdateNotice(APP_VERSION);
+
+  /** 顶部导航下版本号不在视野内，但刷新按钮仍放在右侧操作区末尾 */
+  const handleCheckUpdate = useCallback(async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const result = await checkForUpdate(APP_VERSION);
+      if (result.status === "newer") {
+        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}），已为你打开下载页`);
+        void openExternal(result.url);
+      } else if (result.status === "latest") {
+        onNotify(`已是最新版本（${result.current}）`);
+      } else {
+        onNotify("检查更新失败，已为你打开 Releases 页面");
+        void openExternal(RELEASES_URL);
+      }
+    } finally {
+      setChecking(false);
+    }
+  }, [checking, onNotify]);
   // 横向空间有限，分组标题不渲染，仅把两组合并成一排；分组之间用细竖线隔开
   return (
     <header className="glass-panel flex h-[52px] shrink-0 items-center gap-2 rounded-[var(--radius-lg)] px-3">
@@ -262,6 +334,20 @@ export function TopNav({
           </span>
         )}
         <IconActionButton icon="palette" label="主题" onClick={onOpenTheme} />
+        {/* 版本号在顶栏没有展示位置，这里放一个检查更新入口补齐 */}
+        <button
+          className={cx(
+            "btn btn-square btn-sm btn-ghost relative",
+            checking && "pointer-events-none opacity-60",
+          )}
+          onClick={() => void handleCheckUpdate()}
+          title={checking ? "正在检查更新…" : `检查更新（v${APP_VERSION}）`}
+          aria-label="检查更新"
+          disabled={checking}
+        >
+          <Icon name="refresh" size={16} className={checking ? "animate-spin" : undefined} />
+          {hasUpdate && <span className="update-dot" title="发现新版本" />}
+        </button>
         {backendReady && (
           <IconActionButton icon="settings" label="设置" onClick={onToggleSettings} active={settingsActive} />
         )}

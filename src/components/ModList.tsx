@@ -195,9 +195,8 @@ export function ModList({
   // 当前选择来源：本地 / 创意工坊；手动勾选或全选时为 null
   const [selectScope, setSelectScope] = useState<"local" | "workshop" | null>(null);
   const selectScopeRef = useRef<HTMLButtonElement>(null);
-  // 批量操作条「更多操作」菜单的锚点与触发按钮
+  // 批量操作条「更多操作」菜单的锚点坐标；null 表示关闭
   const [batchMenu, setBatchMenu] = useState<{ x: number; y: number } | null>(null);
-  const batchMoreRef = useRef<HTMLButtonElement>(null);
   // 列表默认折叠隐藏项；筛选条可临时展开
   const [showHidden, setShowHidden] = useState(false);
   // 二级标签悬浮预览：记录要展示的标签与锚点位置，用 portal 渲染避免被表格滚动容器裁掉
@@ -1660,10 +1659,10 @@ export function ModList({
                   {/* 更多操作：把右键菜单的批量动作搬到常驻浮层，避免用户必须右键才能找到 */}
                   <RowAction
                     icon="more"
-                    onClick={() => {
-                      const rect = batchMoreRef.current?.getBoundingClientRect();
-                      if (!rect) return;
-                      setBatchMenu({ x: rect.right - 208, y: rect.top - 8 });
+                    onClick={(e) => {
+                      // y 传按钮上沿：菜单以它为底边向上展开，避免压住底部操作条
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setBatchMenu({ x: rect.right - 208, y: rect.top });
                     }}
                     disabled={batchRunning || booting}
                     title="更多批量操作"
@@ -1784,11 +1783,12 @@ export function ModList({
         />
       )}
 
-      {/* 底部「更多操作」菜单：与右键批量菜单同一份条目，只是从浮层按钮向上展开 */}
+      {/* 底部「更多操作」菜单：与右键批量菜单同一份条目，从操作条按钮上方向上展开 */}
       {batchMenu && (
         <ContextMenu
           x={batchMenu.x}
           y={batchMenu.y}
+          placement="up"
           entries={batchMenuEntries()}
           onSelect={handleBatchMenuSelect}
           onClose={() => setBatchMenu(null)}

@@ -22,6 +22,11 @@ interface Props {
   /** 鼠标右键位置（视口坐标） */
   x: number;
   y: number;
+  /**
+   * 展开方向：down 以 y 为顶边向下展开（右键菜单）；
+   * up 以 y 为底边向上展开（贴在窗口底部的批量操作条）。
+   */
+  placement?: "down" | "up";
   entries: ContextMenuEntry[];
   onSelect: (id: string) => void;
   onClose: () => void;
@@ -29,6 +34,8 @@ interface Props {
 
 const MENU_WIDTH = 208;
 const EDGE_GAP = 8;
+/** 向上展开时与锚点上沿的间距，避免菜单压住触发按钮 */
+const MENU_GAP = 8;
 
 /**
  * 数据行右键菜单。
@@ -37,16 +44,21 @@ const EDGE_GAP = 8;
  * Panel 的 backdrop-filter 会形成 backdrop root，只有 portal 出去才能模糊到背后的行内容。
  * 打开时铺透明遮罩，点击外部、滚动、缩放或 Esc 都会关闭。
  */
-export function ContextMenu({ x, y, entries, onSelect, onClose }: Props) {
+export function ContextMenu({ x, y, placement = "down", entries, onSelect, onClose }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   useLayoutEffect(() => {
     const height = menuRef.current?.offsetHeight ?? 0;
     const left = Math.min(Math.max(EDGE_GAP, x), Math.max(EDGE_GAP, window.innerWidth - MENU_WIDTH - EDGE_GAP));
-    const top = Math.min(Math.max(EDGE_GAP, y), Math.max(EDGE_GAP, window.innerHeight - height - EDGE_GAP));
+    const maxTop = Math.max(EDGE_GAP, window.innerHeight - height - EDGE_GAP);
+    // 向上展开：菜单底边贴在 y 上方 MENU_GAP 处，内容过高时再回退到视口内
+    const top =
+      placement === "up"
+        ? Math.min(Math.max(EDGE_GAP, y - height - MENU_GAP), maxTop)
+        : Math.min(Math.max(EDGE_GAP, y), maxTop);
     setPos({ left, top });
-  }, [x, y]);
+  }, [x, y, placement]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

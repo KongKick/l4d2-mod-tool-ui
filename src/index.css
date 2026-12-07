@@ -274,8 +274,10 @@
   box-shadow:
     inset 0 1px 0 var(--glass-hi),
     var(--shadow-md);
-  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  /* 前缀版必须写在标准版之前：构建期 lightningcss 会把两者视为同一属性只保留最后一条，
+     顺序反了会把标准属性裁掉，只剩浏览器已不认的 -webkit- 前缀，导致模糊整体失效 */
   -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
 }
 
 .glass-card {
@@ -285,8 +287,8 @@
   box-shadow:
     inset 0 1px 0 var(--glass-hi),
     var(--shadow-md);
-  backdrop-filter: blur(var(--blur)) var(--vibrancy);
   -webkit-backdrop-filter: blur(var(--blur)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur)) var(--vibrancy);
 }
 
 .glass-soft {
@@ -301,8 +303,8 @@
   box-shadow:
     inset 0 1px 0 var(--glass-hi),
     var(--shadow-lg);
-  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
   -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
 }
 
 /* 悬浮工具条：只用很薄的一层玻璃底，让背后行内容透出来；顶部一抹高光负责“玻璃边” */
@@ -318,13 +320,19 @@
     inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 90%, transparent),
     inset 0 -1px 0 color-mix(in srgb, var(--border) 40%, transparent),
     var(--shadow-lg);
-  backdrop-filter: blur(var(--blur-lg)) saturate(160%);
   -webkit-backdrop-filter: blur(var(--blur-lg)) saturate(160%);
+  backdrop-filter: blur(var(--blur-lg)) saturate(160%);
 }
 
-/* 暗色下同样的低透明度会糊进背景，稍加厚一点并加强描边，保持可读 */
+/* 暗色下同样的低透明度会糊进背景，稍加厚一点并加强描边，保持可读。
+   浓度跟随设置页：部分机器（驱动/WebView2 合成路径）不执行 backdrop-filter，
+   没有模糊时只能靠更厚的底色兜底，用户可在这里调高浓度自行补偿 */
 [data-mode="dark"] .glass-toolbar {
-  background-color: color-mix(in srgb, var(--card-bg) 56%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--card-bg) min(100%, calc(var(--glass-level) * 0.70)),
+    transparent
+  );
   border-color: color-mix(in srgb, var(--accent) 32%, var(--border-strong));
   box-shadow:
     inset 0 1px 0 var(--glass-hi),
@@ -351,13 +359,18 @@
     inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 70%, transparent),
     inset 0 -1px 0 color-mix(in srgb, var(--border) 38%, transparent),
     var(--shadow-lg);
-  backdrop-filter: blur(20px) saturate(185%);
   -webkit-backdrop-filter: blur(20px) saturate(185%);
+  backdrop-filter: blur(20px) saturate(185%);
 }
 
-/* 暗色底本身就不透光，浮层需要略厚的底色才能与背景区分 */
+/* 暗色底本身就不透光，浮层需要略厚的底色才能与背景区分；
+   默认比原先更厚一档，并跟随毛玻璃浓度，兼容不执行 backdrop-filter 的机器 */
 [data-mode="dark"] .glass-float {
-  background-color: color-mix(in srgb, var(--card-bg) 48%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--card-bg) min(100%, calc(var(--glass-level) * 0.66)),
+    transparent
+  );
   border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
 }
 
@@ -366,8 +379,8 @@
   background: color-mix(in srgb, var(--shell-bg) 72%, transparent);
   border-bottom: 1px solid var(--border);
   box-shadow: inset 0 1px 0 var(--glass-hi);
-  backdrop-filter: blur(var(--blur)) var(--vibrancy);
   -webkit-backdrop-filter: blur(var(--blur)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur)) var(--vibrancy);
 }
 
 /* 侧栏右侧的 1px 高光分隔，避免两个大玻璃面糊在一起 */
@@ -570,8 +583,9 @@ select.field {
 }
 
 input.checkbox {
-  appearance: none;
+  /* 前缀版在前、标准版在后：构建期只保留最后一条，顺序反了会把标准属性裁掉 */
   -webkit-appearance: none;
+  appearance: none;
   position: relative;
   flex: none;
   width: 16px;
@@ -848,15 +862,20 @@ input.checkbox:disabled {
     inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 72%, transparent),
     inset 0 -1px 0 color-mix(in srgb, var(--border) 40%, transparent),
     var(--shadow-lg);
-  backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
   pointer-events: none;
   animation: hover-card-in 0.14s ease-out;
 }
 
-/* 暗色底本身不透光，浮层需要更厚的底色才能与背景拉开 */
+/* 暗色底本身不透光，浮层需要更厚的底色才能与背景拉开；
+   同时跟随毛玻璃浓度，模糊失效的机器可调高后保持可读 */
 [data-mode="dark"] .hover-card {
-  background-color: color-mix(in srgb, var(--card-bg) 72%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--card-bg) min(100%, calc(var(--glass-level) * 0.86)),
+    transparent
+  );
   border-color: color-mix(in srgb, var(--accent) 30%, var(--border-strong));
 }
 
@@ -971,8 +990,8 @@ input.checkbox:disabled {
   box-shadow:
     inset 0 1px 0 var(--glass-hi),
     var(--shadow-lg);
-  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
   -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
   pointer-events: none;
   animation: tag-pop-in 0.12s ease-out;
 }
@@ -1147,6 +1166,30 @@ input.checkbox:disabled {
   line-height: 1;
   letter-spacing: 0.01em;
   box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* 有新版本的小红点：绝对定位贴在版本号右上角，不撑开布局 */
+.update-dot {
+  position: absolute;
+  top: -2px;
+  right: -7px;
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 22%, transparent);
+  animation: update-dot-breathe 2s ease-in-out infinite;
+}
+
+@keyframes update-dot-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
 }
 
 /* 顶栏横向布局：角标贴右上角，避免撑开导航项宽度 */
@@ -1475,8 +1518,8 @@ input.checkbox:disabled {
   color: var(--text-faint);
   background: var(--inset-2);
   border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(var(--blur));
   -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
