@@ -39,7 +39,8 @@ export type IconName =
   | "share"
   | "box"
   | "database"
-  | "downloads";
+  | "downloads"
+  | "sort";
 
 interface Props {
   name: IconName;
@@ -77,6 +78,7 @@ const PATHS: Record<IconName, string> = {
   external: "M14 4h6v6M20 4l-9 9M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5",
   more: "M6 12h.01M12 12h.01M18 12h.01",
   hash: "M9.5 4 7.5 20M16.5 4l-2 16M4.5 9h15M3.5 15h15",
+  sort: "M4 6.5h13M4 12h9M4 17.5h5M18 9v8m0 0 2.5-2.5M18 17l-2.5-2.5",
   edit: "M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3",
   eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   eyeOff:

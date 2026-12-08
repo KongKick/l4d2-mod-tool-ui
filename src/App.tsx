@@ -20,7 +20,7 @@ import { Sidebar, TopbarMeta, TopNav, type SidebarSection } from "./components/S
 import { TitleBar, ResizeHandles } from "./components/TitleBar";
 import { Icon, type IconName } from "./components/Icon";
 import { useUiPrefs } from "./lib/uiPrefs";
-import { useActiveDownloadCount } from "./lib/useActiveDownloadCount";
+import { useDownloadActivity } from "./lib/useDownloadActivity";
 import { APP_VERSION } from "./lib/appMeta";
 import { syncStartupCheck } from "./lib/updateCheck";
 
@@ -91,17 +91,23 @@ function App() {
   // 导航栏位置由界面设置决定
   const [prefs] = useUiPrefs();
   const navTop = prefs.navPosition === "top";
-  // 侧栏「下载管理」的数字角标：任意页面都实时显示进行中的下载数
-  const activeDownloads = useActiveDownloadCount();
+  // 侧栏「下载管理」：数字角标 + 底部总体进度条，任意页面实时更新
+  const downloadActivity = useDownloadActivity();
   const sections = useMemo<SidebarSection[]>(
     () =>
       SECTIONS.map((section) => ({
         ...section,
         items: section.items.map((item) =>
-          item.id === "downloads" && activeDownloads > 0 ? { ...item, badge: activeDownloads } : item,
+          item.id === "downloads" && downloadActivity.activeCount > 0
+            ? {
+                ...item,
+                badge: downloadActivity.activeCount,
+                progress: downloadActivity.progress,
+              }
+            : item,
         ),
       })),
-    [activeDownloads],
+    [downloadActivity],
   );
 
   // 毛玻璃浓度：写到 <html> 的 CSS 变量上，所有玻璃材质按比例缩放底色

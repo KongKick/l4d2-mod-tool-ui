@@ -15,6 +15,8 @@ export interface SidebarItem {
   icon: IconName;
   /** 右上角数字角标：>0 时显示，例如进行中的下载数 */
   badge?: number;
+  /** 底部总进度 0~1；仅需要汇总进度的入口（如下载管理）使用 */
+  progress?: number | null;
 }
 
 /** 导航分组：桌面客户端把 6 个页面按用途分簇，比一条长列表更好扫读 */
@@ -119,6 +121,16 @@ export function Sidebar({
                       title={item.caption}
                       data-nav-id={item.id}
                     >
+                      {/* 下载总进度：整项背景填充 + 流动高光，放在最底层 */}
+                      {item.progress != null && (
+                        <span className="nav-progress-fill" aria-hidden="true">
+                          <i
+                            style={{
+                              width: `${Math.min(100, Math.max(0, item.progress * 100))}%`,
+                            }}
+                          />
+                        </span>
+                      )}
                       {/* 选中态左侧高亮条 */}
                       <span
                         className={cx(
@@ -129,15 +141,23 @@ export function Sidebar({
                       <Icon
                         name={item.icon}
                         size={16}
-                        className={active ? "text-[var(--accent)]" : "text-faint group-hover:text-dim"}
+                        className={cx(
+                          "relative",
+                          active ? "text-[var(--accent)]" : "text-faint group-hover:text-dim",
+                        )}
                       />
-                      <span className="flex-1 truncate text-[12.5px] font-medium">{item.label}</span>
+                      <span className="relative flex-1 truncate text-[12.5px] font-medium">
+                        {item.label}
+                      </span>
                       {item.badge && item.badge > 0 ? (
-                        <span className="nav-badge" title={`${item.badge} 个正在下载`}>
+                        <span
+                          className="nav-badge relative"
+                          title={`${item.badge} 个正在下载${item.progress != null ? ` · 总进度 ${Math.round(item.progress * 100)}%` : ""}`}
+                        >
                           {item.badge > 99 ? "99+" : item.badge}
                         </span>
                       ) : (
-                        active && <span className="status-dot text-[var(--accent)]" />
+                        active && <span className="status-dot relative text-[var(--accent)]" />
                       )}
                     </button>
                   </li>
@@ -300,24 +320,42 @@ export function TopNav({
                   title={item.caption}
                   data-nav-id={item.id}
                 >
+                  {/* 下载总进度：整项背景填充 + 流动高光，放在最底层 */}
+                  {item.progress != null && (
+                    <span className="nav-progress-fill" aria-hidden="true">
+                      <i
+                        style={{
+                          width: `${Math.min(100, Math.max(0, item.progress * 100))}%`,
+                        }}
+                      />
+                    </span>
+                  )}
                   <Icon
                     name={item.icon}
                     size={15}
-                    className={active ? "text-[var(--accent)]" : "text-faint group-hover:text-dim"}
+                    className={cx(
+                      "relative",
+                      active ? "text-[var(--accent)]" : "text-faint group-hover:text-dim",
+                    )}
                   />
-                  <span className="truncate text-[12px] font-medium">{item.label}</span>
+                  <span className="relative truncate text-[12px] font-medium">{item.label}</span>
                   {item.badge && item.badge > 0 && (
-                    <span className="nav-badge nav-badge--top" title={`${item.badge} 个正在下载`}>
+                    <span
+                      className="nav-badge nav-badge--top"
+                      title={`${item.badge} 个正在下载${item.progress != null ? ` · 总进度 ${Math.round(item.progress * 100)}%` : ""}`}
+                    >
                       {item.badge > 99 ? "99+" : item.badge}
                     </span>
                   )}
-                  {/* 选中态横条：贴底居中对齐，替代竖排时的左侧竖条 */}
-                  <span
-                    className={cx(
-                      "absolute bottom-0 left-1/2 h-[2px] w-5 -translate-x-1/2 rounded-full transition-opacity",
-                      active ? "bg-accent opacity-100" : "opacity-0",
-                    )}
-                  />
+                  {/* 下载总进度占用底部位置时，选中态由底色表达，不再叠加短横条 */}
+                  {item.progress == null && (
+                    <span
+                      className={cx(
+                        "absolute bottom-0 left-1/2 h-[2px] w-5 -translate-x-1/2 rounded-full transition-opacity",
+                        active ? "bg-accent opacity-100" : "opacity-0",
+                      )}
+                    />
+                  )}
                 </button>
               );
             })}

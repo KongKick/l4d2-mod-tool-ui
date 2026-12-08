@@ -4,13 +4,13 @@ import { createPortal } from "react-dom";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
-  apiGet,
   apiPost,
   batchOps,
   deleteMod,
   exportZip,
   formatSize,
   getModRenameNotices,
+  listMods,
   moveMods,
   renameMod,
   setModHidden,
@@ -18,6 +18,7 @@ import {
   transferMod,
   unpackVpk,
   type ModInfo,
+  type ModSortMode,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
@@ -93,6 +94,14 @@ function writeCache(dir: string, mods: ModInfo[]) {
 
 /** 一级标签固定四类 */
 const PRIMARY_TAGS = ["地图", "人物", "武器", "其他"];
+
+/** 列表顺序：文件名 / 最后更新时间 / addonlist 加载顺序 */
+const SORT_OPTIONS: { value: ModSortMode; label: string; hint: string }[] = [
+  { value: "loadOrder", label: "加载顺序排序", hint: "addonlist" },
+  { value: "title", label: "Mod 名排序", hint: "标题" },
+  { value: "filename", label: "文件名排序", hint: "A→Z" },
+  { value: "updated", label: "更新时间排序", hint: "最新在前" },
+];
 
 /** 一级标签徽章配色 */
 const PRIMARY_CHIP: Record<string, string> = {
@@ -210,8 +219,11 @@ export function ModList({
   // 名称单元格悬浮卡片：原生 title 会弹出系统黄框，改用共用的毛玻璃卡片
   const nameCard = useHoverCard();
   // 设置页可以关掉选择列：隐藏后仍保留框选/连选能力，只是不再显示勾选框
-  const [prefs] = useUiPrefs();
+  const [prefs, setPrefs] = useUiPrefs();
   const showSelection = prefs.showSelection;
+  // 列表顺序保存在界面偏好里：切换页面再回来仍沿用上次选择
+  const sortMode = prefs.modSortMode;
+  const sortAsc = prefs.modSortAsc;
 
   /** 悬停标签 120ms 后展示完整列表：延迟是为了让鼠标扫过表格时不闪烁 */
   function openTagPreview(
@@ -269,7 +281,7 @@ export function ModList({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const list = await apiGet<ModInfo[]>("/api/v1/mods");
+        const list = await listMods(sortMode, sortAsc);
         const data = list ?? [];
         setMods(data);
         writeCache(addonDir, data);
@@ -298,10 +310,10 @@ export function ModList({
         if (!silent) setLoading(false);
       }
     },
-    [addonDir, booting, onNotify],
+    [addonDir, booting, onNotify, sortMode, sortAsc],
   );
 
-  // 进入页面、目录变化、后端就绪或导入操作后都刷新
+  // 进入页面、目录变化、后端就绪、导入操作或列表顺序变化后都重新拉取
   useEffect(() => {
     refresh();
   }, [refresh, refreshKey]);
@@ -318,7 +330,7 @@ export function ModList({
     return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
   }, [mods, ownerFilter, primaryFilter]);
 
-  // 搜索匹配文件名、标题、作者、标签
+  // 搜索匹配文件名、标题、作者、标签；排序由后端按 listMods 的查询参数完成
   const filtered = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return (mods ?? []).filter((m) => {
@@ -1161,6 +1173,24 @@ export function ModList({
                   同步中
                 </span>
               )}
+              {/* 列表顺序：只改变展示顺序，不修改 addonlist；与右侧加载顺序编辑器区分 */}
+              <FilterSelect
+                value={sortMode}
+                onChange={(value) => setPrefs({ modSortMode: value })}
+                icon="sort"
+                label={SORT_OPTIONS.find((option) => option.value === sortMode)?.label ?? "列表顺序"}
+                title="列表顺序"
+                active={false}
+                options={SORT_OPTIONS}
+              />
+              <GlassButton
+                size="sm"
+                onClick={() => setPrefs({ modSortAsc: !sortAsc })}
+                title={sortAsc ? "当前正序，点击切换为倒序" : "当前倒序，点击切换为正序"}
+              >
+                <Icon name="sort" size={13} className={sortAsc ? undefined : "rotate-180"} />
+                {sortAsc ? "正序" : "倒序"}
+              </GlassButton>
               <GlassButton
                 size="sm"
                 onClick={() => {
@@ -1951,6 +1981,8 @@ export function ModList({
             setLoadOrderOpen(false);
             setLoadOrderFocus(null);
             onNotify("加载顺序已保存");
+            // 顺序已写入 addonlist：按当前排序模式重新拉一次，列表立即反映新顺序
+            void refresh(true);
           }}
           onNotify={onNotify}
         />

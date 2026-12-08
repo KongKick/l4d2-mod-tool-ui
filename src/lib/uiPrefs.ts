@@ -6,6 +6,13 @@
  */
 
 import { useCallback, useSyncExternalStore } from "react";
+import type {
+  DownloadSortMode,
+  ModSortMode,
+  RecycleSortMode,
+  ServerSortMode,
+  SnapshotSortMode,
+} from "../api";
 
 /** 软件背景类型：不启用 / 本地图片 / 本地 HTML */
 export type BackgroundKind = "none" | "image" | "html";
@@ -13,6 +20,26 @@ export type BackgroundKind = "none" | "image" | "html";
 export interface UiPrefs {
   /** 是否在 Mod 列表显示勾选框列 */
   showSelection: boolean;
+  /** Mod 库列表顺序：切换页面后仍沿用上次选择 */
+  modSortMode: ModSortMode;
+  /** Mod 库排序方向：true 正序、false 倒序 */
+  modSortAsc: boolean;
+  /** 快照列表顺序：切换页面后仍沿用上次选择 */
+  snapshotSortMode: SnapshotSortMode;
+  /** 快照排序方向：true 正序、false 倒序 */
+  snapshotSortAsc: boolean;
+  /** 服务器收藏列表顺序：切换页面后仍沿用上次选择 */
+  serverSortMode: ServerSortMode;
+  /** 服务器排序方向：true 正序、false 倒序 */
+  serverSortAsc: boolean;
+  /** 下载管理列表顺序：切换页面后仍沿用上次选择 */
+  downloadSortMode: DownloadSortMode;
+  /** 下载管理排序方向：true 正序、false 倒序 */
+  downloadSortAsc: boolean;
+  /** 回收站列表顺序：切换页面后仍沿用上次选择 */
+  recycleSortMode: RecycleSortMode;
+  /** 回收站排序方向：true 正序、false 倒序 */
+  recycleSortAsc: boolean;
   /** 导航栏位置：左侧竖排 / 顶部横排 */
   navPosition: "left" | "top";
   /** 是否跟随系统深浅色自动切换主题 */
@@ -47,6 +74,7 @@ const MIGRATION_FLAGS = {
   showSelection: "l4d2-mod-tool:ui-prefs:selection-default-off",
   followSystem: "l4d2-mod-tool:ui-prefs:follow-system-default-on",
   backgroundSplit: "l4d2-mod-tool:ui-prefs:background-split-default-off",
+  snapshotSort: "l4d2-mod-tool:ui-prefs:snapshot-sort-default-createdat",
 };
 
 /** 毛玻璃浓度的取值范围与默认值 */
@@ -66,6 +94,20 @@ export const BACKGROUND_BLUR_DEFAULT = 4;
 
 const DEFAULT_PREFS: UiPrefs = {
   showSelection: false,
+  // 默认按 addonlist 加载顺序正序展示 Mod 列表
+  modSortMode: "loadOrder",
+  modSortAsc: true,
+  // 快照默认按创建时间倒序：新建的快照排在前面
+  snapshotSortMode: "createdAt",
+  snapshotSortAsc: false,
+  // 服务器默认按创建时间倒序：新收藏的排前面
+  serverSortMode: "createdAt",
+  serverSortAsc: false,
+  // 下载管理与回收站默认按创建时间倒序：最新记录在前
+  downloadSortMode: "createdAt",
+  downloadSortAsc: false,
+  recycleSortMode: "createdAt",
+  recycleSortAsc: false,
   navPosition: "left",
   followSystem: true,
   lightTheme: "mist",
@@ -81,6 +123,46 @@ const DEFAULT_PREFS: UiPrefs = {
   backgroundBlur: BACKGROUND_BLUR_DEFAULT,
   deleteDownloadRecord: false,
 };
+
+/** 把任意输入收敛到合法排序模式；非法值回到默认的加载顺序 */
+function readModSortMode(value: unknown): ModSortMode {
+  return value === "filename" || value === "title" || value === "updated" || value === "loadOrder"
+    ? value
+    : DEFAULT_PREFS.modSortMode;
+}
+
+/** 把任意输入收敛到合法快照排序模式；非法值回到默认的创建时间 */
+function readSnapshotSortMode(value: unknown): SnapshotSortMode {
+  return value === "name" || value === "createdAt" || value === "updatedAt"
+    ? value
+    : DEFAULT_PREFS.snapshotSortMode;
+}
+
+/** 布尔偏好读取：非布尔值回到默认 */
+function readBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+/** 把任意输入收敛到合法服务器排序模式；非法值回到默认的创建时间 */
+function readServerSortMode(value: unknown): ServerSortMode {
+  return value === "name" || value === "createdAt" || value === "updatedAt"
+    ? value
+    : DEFAULT_PREFS.serverSortMode;
+}
+
+/** 把任意输入收敛到合法下载排序模式；非法值回到默认的创建时间 */
+function readDownloadSortMode(value: unknown): DownloadSortMode {
+  return value === "filename" || value === "title" || value === "createdAt" || value === "updatedAt"
+    ? value
+    : DEFAULT_PREFS.downloadSortMode;
+}
+
+/** 把任意输入收敛到合法回收站排序模式；非法值回到默认的创建时间 */
+function readRecycleSortMode(value: unknown): RecycleSortMode {
+  return value === "filename" || value === "title" || value === "createdAt" || value === "updatedAt"
+    ? value
+    : DEFAULT_PREFS.recycleSortMode;
+}
 
 /** 把任意输入收敛到合法范围；非法值回到默认浓度 */
 function clampGlassLevel(value: unknown): number {
@@ -134,6 +216,40 @@ function migrateOnce(
 }
 
 /**
+ * 默认值变更的一次性迁移（非布尔值）。
+ *
+ * <p>与 {@link migrateOnce} 同理：老存档里存着上一版默认值（例如快照排序的 updatedAt），
+ * 首次升级时强制按新默认覆盖一次，之后完全尊重用户的选择。
+ *
+ * @param key      迁移标记的 localStorage key
+ * @param saved    存档里的值
+ * @param fallback 新默认值
+ * @returns 生效值，以及本次是否发生了迁移（需要回写存档）
+ */
+function migrateOnceValue<T>(
+  key: string,
+  saved: unknown,
+  fallback: T,
+): { value: T; migrated: boolean } {
+  if (saved === undefined) {
+    // 全新安装没有旧值：标记视为已消费，避免之后用户显式选择又被下次启动覆盖
+    try {
+      localStorage.setItem(key, "1");
+    } catch {
+      // 存储不可用时忽略
+    }
+    return { value: fallback, migrated: false };
+  }
+  try {
+    if (localStorage.getItem(key) === "1") return { value: saved as T, migrated: false };
+    localStorage.setItem(key, "1");
+  } catch {
+    // 存储不可用（隐私模式/配额满）：本次按新默认值处理
+  }
+  return { value: fallback, migrated: true };
+}
+
+/**
  * 读取一组背景配置。
  *
  * @returns 类型与路径；路径为空时类型强制回落 none，避免残留一个指向空文件的背景
@@ -175,8 +291,27 @@ function read(): UiPrefs {
       parsed.backgroundSplit,
       DEFAULT_PREFS.backgroundSplit,
     );
+    // 快照排序默认值从「更新时间」改为「创建时间」：老存档只有一次机会被纠正
+    const snapshotSortModeRaw = migrateOnceValue(
+      MIGRATION_FLAGS.snapshotSort,
+      parsed.snapshotSortMode,
+      DEFAULT_PREFS.snapshotSortMode,
+    );
     const prefs: UiPrefs = {
       showSelection: selection.value,
+      modSortMode: readModSortMode(parsed.modSortMode),
+      modSortAsc: readBoolean(parsed.modSortAsc, DEFAULT_PREFS.modSortAsc),
+      snapshotSortMode: readSnapshotSortMode(snapshotSortModeRaw.value),
+      snapshotSortAsc: readBoolean(
+        snapshotSortModeRaw.migrated ? DEFAULT_PREFS.snapshotSortAsc : parsed.snapshotSortAsc,
+        DEFAULT_PREFS.snapshotSortAsc,
+      ),
+      serverSortMode: readServerSortMode(parsed.serverSortMode),
+      serverSortAsc: readBoolean(parsed.serverSortAsc, DEFAULT_PREFS.serverSortAsc),
+      downloadSortMode: readDownloadSortMode(parsed.downloadSortMode),
+      downloadSortAsc: readBoolean(parsed.downloadSortAsc, DEFAULT_PREFS.downloadSortAsc),
+      recycleSortMode: readRecycleSortMode(parsed.recycleSortMode),
+      recycleSortAsc: readBoolean(parsed.recycleSortAsc, DEFAULT_PREFS.recycleSortAsc),
       navPosition:
         parsed.navPosition === "top" || parsed.navPosition === "left"
           ? parsed.navPosition
@@ -204,7 +339,12 @@ function read(): UiPrefs {
           : DEFAULT_PREFS.deleteDownloadRecord,
     };
     // 迁移时把修正后的值写回存档，避免每次启动都靠标记重新纠正
-    if (selection.migrated || followSystem.migrated || backgroundSplit.migrated) {
+    if (
+      selection.migrated ||
+      followSystem.migrated ||
+      backgroundSplit.migrated ||
+      snapshotSortModeRaw.migrated
+    ) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
       } catch {

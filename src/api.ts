@@ -112,6 +112,9 @@ export function cleanMaintenance(categories: MaintenanceCategoryKey[]): Promise<
   return apiPost<MaintenanceCleanResult>("/api/v1/maintenance/clean", { categories });
 }
 
+/** Mod 列表排序字段；与后端 /api/v1/mods?sort= 契约一致 */
+export type ModSortMode = "filename" | "title" | "updated" | "loadOrder";
+
 export interface ModInfo {
   fileName: string;
   filePath: string;
@@ -156,6 +159,11 @@ export interface ModDetail extends ModInfo {
 
 export function getModDetail(fileName: string): Promise<ModDetail> {
   return apiGet<ModDetail>(`/api/v1/mods/detail?fileName=${encodeURIComponent(fileName)}`);
+}
+
+/** 拉取 Mod 列表；排序由后端完成，前端只负责传字段与方向 */
+export function listMods(sort: ModSortMode, asc: boolean): Promise<ModInfo[]> {
+  return apiGet<ModInfo[]>(`/api/v1/mods?sort=${encodeURIComponent(sort)}&asc=${asc}`);
 }
 
 /** 扫描时检测到的外部改名：文件身份不变但文件名变了 */
@@ -235,6 +243,10 @@ export interface RecycleItem {
   fileCount: number;
   payloadDir: string;
   deletedAt: string;
+  /** 记录创建时间（ISO-8601），用于排序 */
+  createdAt?: string | null;
+  /** 记录最后更新时间（ISO-8601），用于排序 */
+  updatedAt?: string | null;
   corrupt?: boolean;
   error?: string | null;
 }
@@ -298,9 +310,20 @@ export interface RecycleItemDetail extends RecycleItem {
   snapshot: RecycleSnapshotInfo | null;
 }
 
-export function listRecycle(kind?: RecycleKind): Promise<RecycleItem[]> {
-  const query = kind ? `?kind=${kind}` : "";
-  return apiGet<RecycleItem[]>(`/api/v1/recycle${query}`);
+/** 回收站条目排序字段；与后端 /api/v1/recycle?sort= 契约一致 */
+export type RecycleSortMode = "filename" | "title" | "createdAt" | "updatedAt";
+
+export function listRecycle(
+  kind?: RecycleKind,
+  sort?: RecycleSortMode,
+  asc?: boolean,
+): Promise<RecycleItem[]> {
+  const params = new URLSearchParams();
+  if (kind) params.set("kind", kind);
+  if (sort) params.set("sort", sort);
+  if (asc !== undefined) params.set("asc", String(asc));
+  const query = params.toString();
+  return apiGet<RecycleItem[]>(`/api/v1/recycle${query ? `?${query}` : ""}`);
 }
 
 /** 读取单个条目详情 */
@@ -421,11 +444,16 @@ export function formatSize(bytes: number): string {
 
 export type SnapshotType = "filename" | "full";
 
+/** 快照列表排序字段；与后端 /api/v1/snapshots?sort= 契约一致 */
+export type SnapshotSortMode = "name" | "createdAt" | "updatedAt";
+
 export interface SnapshotSummary {
   id: string;
   name: string;
   type: SnapshotType;
   createdAt: string;
+  /** 最后更新时间（epoch 毫秒）；后端读取失败时为 null */
+  updatedAt?: number | null;
   sourceRoot: string;
   itemCount: number;
   totalBytes: number;
@@ -466,8 +494,12 @@ export interface SnapshotRestoreResult {
   messages: string[];
 }
 
-export function listSnapshots(): Promise<SnapshotSummary[]> {
-  return apiGet<SnapshotSummary[]>("/api/v1/snapshots");
+export function listSnapshots(sort?: SnapshotSortMode, asc?: boolean): Promise<SnapshotSummary[]> {
+  const params = new URLSearchParams();
+  if (sort) params.set("sort", sort);
+  if (asc !== undefined) params.set("asc", String(asc));
+  const query = params.toString();
+  return apiGet<SnapshotSummary[]>(`/api/v1/snapshots${query ? `?${query}` : ""}`);
 }
 
 export function createSnapshot(name: string, type: SnapshotType): Promise<SnapshotSummary> {
@@ -517,6 +549,10 @@ export interface SavedServer {
   name: string;
   address: string;
   weight: number;
+  /** 创建时间（ISO-8601）；仅列表接口返回 */
+  createdAt?: string | null;
+  /** 最后更新时间（ISO-8601）；仅列表接口返回 */
+  updatedAt?: string | null;
 }
 
 export interface RecentServer {
@@ -555,8 +591,15 @@ export interface ServerImportResult {
   messages: string[];
 }
 
-export function getServers(): Promise<ServerStorage> {
-  return apiGet<ServerStorage>("/api/v1/servers");
+/** 服务器收藏列表排序字段；与后端 /api/v1/servers?sort= 契约一致 */
+export type ServerSortMode = "name" | "createdAt" | "updatedAt";
+
+export function getServers(sort?: ServerSortMode, asc?: boolean): Promise<ServerStorage> {
+  const params = new URLSearchParams();
+  if (sort) params.set("sort", sort);
+  if (asc !== undefined) params.set("asc", String(asc));
+  const query = params.toString();
+  return apiGet<ServerStorage>(`/api/v1/servers${query ? `?${query}` : ""}`);
 }
 
 export function saveServer(server: Partial<SavedServer>): Promise<SavedServer> {
@@ -575,14 +618,17 @@ export function getServerStatus(address: string): Promise<ServerStatus> {
   return apiGet<ServerStatus>(`/api/v1/servers/status?address=${encodeURIComponent(address)}`);
 }
 
-/** 导出收藏为 JSON 文本，供「复制配置」写入剪贴板 */
-export function exportServerConfig(): Promise<string> {
-  return apiGet<string>("/api/v1/servers/config");
+/** 导出收藏为 JSON 文本，供「复制配置」写入剪贴板；不传 ids 时导出全部 */
+export function exportServerConfig(ids?: string[]): Promise<string> {
+  if (!ids || ids.length === 0) {
+    return apiGet<string>("/api/v1/servers/config");
+  }
+  return apiPost<string>("/api/v1/servers/config/export-text", { ids });
 }
 
-/** 把收藏导出为本地 JSON 文件，返回写入的绝对路径 */
-export function exportServerConfigFile(path: string): Promise<string> {
-  return apiPost<string>("/api/v1/servers/config/export", { path });
+/** 把收藏导出为本地 JSON 文件，返回写入的绝对路径；不传 ids 时导出全部 */
+export function exportServerConfigFile(path: string, ids?: string[]): Promise<string> {
+  return apiPost<string>("/api/v1/servers/config/export", { path, ids });
 }
 
 /** 粘贴导入：把 JSON 文本交给后端批量写入收藏 */
@@ -727,6 +773,10 @@ export interface DownloadTask {
   speedBytesPerSec: number;
   error?: string;
   createdAt: string;
+  /** 创建时间 epoch 毫秒，用于排序 */
+  createdAtMillis?: number | null;
+  /** 最后更新时间 epoch 毫秒，用于排序 */
+  updatedAtMillis?: number | null;
 }
 
 /** 删除时定位到的候选文件 */
@@ -773,12 +823,59 @@ export function removeDownloadRecord(taskId: string): Promise<boolean> {
 /** 下载进度 SSE 端点 */export const DOWNLOAD_STREAM_URL = `${API_BASE}/api/v1/downloads/stream`;
 
 /** 全部下载任务（库中历史 + 当前运行中） */
-export function getDownloadTasks(): Promise<DownloadTask[]> {
-  return apiGet<DownloadTask[]>("/api/v1/downloads");
+/** 下载任务列表排序字段；与后端 /api/v1/downloads?sort= 契约一致 */
+export type DownloadSortMode = "filename" | "title" | "createdAt" | "updatedAt";
+
+export function getDownloadTasks(
+  sort?: DownloadSortMode,
+  asc?: boolean,
+): Promise<DownloadTask[]> {
+  const params = new URLSearchParams();
+  if (sort) params.set("sort", sort);
+  if (asc !== undefined) params.set("asc", String(asc));
+  const query = params.toString();
+  return apiGet<DownloadTask[]>(`/api/v1/downloads${query ? `?${query}` : ""}`);
 }
 
 export function cancelDownloadTask(taskId: string): Promise<boolean> {
   return apiPost<boolean>("/api/v1/downloads/cancel", { taskId });
+}
+
+/** 下载任务详情：任务快照 + 本地文件信息 + Mod 元数据 + 工坊信息 */
+export interface DownloadTaskDetail {
+  task: DownloadTask;
+  /** 实际取到的补充信息来源：mod_meta / vpk / workshop */
+  sources: string[];
+  /** 磁盘文件是否存在 */
+  fileExists: boolean;
+  /** 磁盘文件当前字节数；文件不存在时为 null */
+  diskSizeBytes: number | null;
+  /** 磁盘文件最后修改时间（epoch 毫秒）；文件不存在时为 null */
+  diskLastModified: number | null;
+  /** 是否取到 Mod 元数据 */
+  metaAvailable: boolean;
+  modTitle: string;
+  author: string;
+  version: string;
+  description: string;
+  primaryTag: string;
+  secondaryTags: string[];
+  vpkVersion: number;
+  fileCount: number;
+  parseError: string | null;
+  /** 预览图：本地 VPK 的 data URL 或工坊封面 URL */
+  previewImage: string | null;
+  /** 工坊图集 */
+  previews: string[];
+  /** 工坊标签 */
+  workshopTags: string[];
+  /** 工坊页面链接 */
+  workshopUrl: string | null;
+}
+
+/** 读取单个下载任务的详情 */
+export function getDownloadTaskDetail(taskId: string): Promise<DownloadTaskDetail> {
+  return apiGet<DownloadTaskDetail>(`/api/v1/downloads/detail?id=${encodeURIComponent(taskId)}`);
 }
 
 /** 清理已完成 / 失败 / 已取消的任务，返回清理条数 */

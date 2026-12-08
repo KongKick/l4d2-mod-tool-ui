@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   emptyRecycle,
@@ -11,11 +12,14 @@ import {
   type RecycleItem,
   type RecycleKind,
   type RecycleRestorePlan,
+  type RecycleSortMode,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
+import { FilterSelect } from "./FilterSelect";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { RecycleDetailDialog } from "./RecycleDetailDialog";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import {
   CheckBox,
   ConfirmDialog,
@@ -73,6 +77,14 @@ function searchFieldsOf(item: RecycleItem): SearchField<RecycleItem>[] {
 /** 搜索框提示：覆盖当前回收站支持的条目类型 */
 const SEARCH_PLACEHOLDER = "搜索 Mod 名 / 文件名 / 快照名…";
 
+/** 列表顺序：文件名 / 名称（Mod 名或快照名）/ 创建时间 / 更新时间 */
+const SORT_OPTIONS: { value: RecycleSortMode; label: string }[] = [
+  { value: "filename", label: "文件名排序" },
+  { value: "title", label: "名称排序" },
+  { value: "createdAt", label: "创建时间排序" },
+  { value: "updatedAt", label: "更新时间排序" },
+];
+
 /** 冲突策略选项 */
 const STRATEGY_OPTIONS: { value: RecycleConflictStrategy; label: string; hint: string }[] = [
   { value: "skip", label: "跳过冲突项", hint: "只恢复不冲突的条目" },
@@ -116,8 +128,11 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   // 表格滚动容器：既是框选的定位父级，也是事件源
   const scrollRef = useRef<HTMLDivElement>(null);
   // 与 Mod 库共用「显示勾选框」偏好：关闭后仍可框选，只是不渲染勾选列
-  const [prefs] = useUiPrefs();
+  const [prefs, setPrefs] = useUiPrefs();
   const showSelection = prefs.showSelection;
+  // 列表顺序保存在界面偏好里：切换页面再回来仍沿用上次选择
+  const sortMode = prefs.recycleSortMode;
+  const sortAsc = prefs.recycleSortAsc;
   // 名称单元格悬浮卡片：与 Mod 库共用同一套毛玻璃组件
   const nameCard = useHoverCard();
 
@@ -134,18 +149,30 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   const [emptyConfirm, setEmptyConfirm] = useState(false);
   // 详情弹窗：只记条目 ID，详情数据由弹窗自己按需拉取
   const [detailId, setDetailId] = useState<string | null>(null);
+  // 右键菜单：item 为 null 表示当前是批量菜单，只展示对选中集有效的动作
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    item: RecycleItem | null;
+  } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setItems(await listRecycle(kindFilter === "" ? undefined : kindFilter));
+      setItems(
+        await listRecycle(
+          kindFilter === "" ? undefined : kindFilter,
+          sortMode,
+          sortAsc,
+        ),
+      );
     } catch (e) {
       onNotify("读取回收站失败：" + (e instanceof Error ? e.message : String(e)));
       setItems([]);
     } finally {
       setLoading(false);
     }
-  }, [kindFilter, onNotify]);
+  }, [kindFilter, onNotify, sortMode, sortAsc]);
 
   useEffect(() => {
     void load();
@@ -203,7 +230,83 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   }
 
   function toggleSelectAll() {
-    setSelected(allSelected ? new Set() : new Set(visible.map((item) => item.id)));
+    // 有任意选中时整体取消，否则选中当前可见的全部条目
+    setSelected(selected.size > 0 ? new Set() : new Set(visible.map((item) => item.id)));
+  }
+
+  /** 选中集对应的条目，按当前列表顺序；批量操作统一按这个顺序执行 */
+  const selectedItems = useMemo(
+    () => visible.filter((item) => selected.has(item.id)),
+    [visible, selected],
+  );
+
+  /** 右键：落在未选中行上先把它设为唯一选中项；已多选时弹批量菜单 */
+  function handleRowContextMenu(event: ReactMouseEvent<HTMLTableRowElement>, item: RecycleItem) {
+    event.preventDefault();
+    if (!selected.has(item.id)) {
+      setSelected(new Set([item.id]));
+      setContextMenu({ x: event.clientX, y: event.clientY, item });
+      return;
+    }
+    const multi = selected.size > 1;
+    setContextMenu({ x: event.clientX, y: event.clientY, item: multi ? null : item });
+  }
+
+  /** 单条右键菜单：与行内按钮保持一致的动作集合 */
+  function singleMenuEntries(item: RecycleItem): ContextMenuEntry[] {
+    return [
+      { id: "detail", label: "详情", icon: "info" },
+      {
+        id: "restore",
+        label: "恢复",
+        icon: "refresh",
+        disabled: busy || item.corrupt,
+      },
+      "divider",
+      { id: "purge", label: "彻底删除", icon: "trash", tone: "danger", disabled: busy },
+    ];
+  }
+
+  /** 批量右键菜单：损坏条目无法恢复，因此恢复数按可恢复条目统计 */
+  function batchMenuEntries(): ContextMenuEntry[] {
+    const restorable = selectedItems.filter((item) => !item.corrupt);
+    const entries: ContextMenuEntry[] = [
+      {
+        id: "batchRestore",
+        label: `恢复选中（${restorable.length}）`,
+        icon: "refresh",
+        disabled: busy || restorable.length === 0,
+      },
+    ];
+    if (selectedItems.length > 0) {
+      entries.push("divider", {
+        id: "batchPurge",
+        label: `删除选中（${selectedItems.length}）`,
+        icon: "trash",
+        tone: "danger",
+        disabled: busy,
+      });
+    }
+    return entries;
+  }
+
+  function handleContextMenuSelect(id: string) {
+    const target = contextMenu?.item ?? null;
+    setContextMenu(null);
+    if (id === "detail" && target) {
+      setDetailId(target.id);
+    } else if (id === "restore" && target) {
+      void startRestore([target.id]);
+    } else if (id === "purge" && target) {
+      setPurgeTargets([target.id]);
+    } else if (id === "batchRestore") {
+      const restorable = selectedItems.filter((item) => !item.corrupt);
+      if (restorable.length === 0) return;
+      void startRestore(restorable.map((item) => item.id));
+    } else if (id === "batchPurge") {
+      if (selectedItems.length === 0) return;
+      setPurgeTargets(selectedItems.map((item) => item.id));
+    }
   }
 
   /** 打开恢复流程：先算计划，再决定是否提示冲突 */
@@ -311,13 +414,18 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
         title="回收站"
         meta={
           items && (
-            <span className="flex h-[18px] items-center gap-2.5 whitespace-nowrap">
+            <span className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
               <span>共 {visibleTotals.count} 项</span>
               <span className="text-faint/60">|</span>
               <span>占用 {formatSize(visibleTotals.bytes)}</span>
               {selected.size > 0 && (
                 <span className="text-[var(--accent)]">已选 {selected.size}</span>
               )}
+              <span className="text-faint/60">|</span>
+              {/* 删除说明放在标题行，避免占用筛选条空间 */}
+              <span className="min-w-0 truncate text-[11px] font-normal text-faint/80">
+                删除的数据先进入回收站，只有彻底删除才会释放磁盘空间
+              </span>
             </span>
           )
         }
@@ -329,28 +437,22 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
                 读取中
               </span>
             )}
+            <FilterSelect
+              value={sortMode}
+              onChange={(value) => setPrefs({ recycleSortMode: value })}
+              icon="sort"
+              label={SORT_OPTIONS.find((option) => option.value === sortMode)?.label ?? "创建时间排序"}
+              title="列表顺序"
+              active={false}
+              options={SORT_OPTIONS}
+            />
             <GlassButton
               size="sm"
-              onClick={() => startRestore([...selected])}
-              disabled={selected.size === 0 || busy}
+              onClick={() => setPrefs({ recycleSortAsc: !sortAsc })}
+              title={sortAsc ? "当前正序，点击切换为倒序" : "当前倒序，点击切换为正序"}
             >
-              <Icon name="refresh" size={13} />
-              恢复所选
-            </GlassButton>
-            <GlassButton
-              size="sm"
-              onClick={() => setPurgeTargets([...selected])}
-              disabled={selected.size === 0 || busy}
-            >
-              <Icon name="trash" size={13} />
-              彻底删除
-            </GlassButton>
-            <GlassButton
-              size="sm"
-              onClick={() => setEmptyConfirm(true)}
-              disabled={totals.count === 0 || busy}
-            >
-              清空回收站
+              <Icon name="sort" size={13} className={sortAsc ? undefined : "rotate-180"} />
+              {sortAsc ? "正序" : "倒序"}
             </GlassButton>
             <GlassButton size="sm" onClick={() => void load()} disabled={loading}>
               <Icon name="refresh" size={13} />
@@ -362,8 +464,8 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
 
       {/* 筛选条 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-        {/* 搜索：命中字段由 SEARCH_FIELDS 按条目类型声明，支持多关键词（空格分隔） */}
-        <div className="relative w-[220px] shrink-0">
+        {/* 搜索：自适应铺满剩余宽度，与快照页一致；命中字段由 SEARCH_FIELDS 按条目类型声明 */}
+        <div className="relative min-w-[180px] flex-1">
           <Icon
             name="search"
             size={13}
@@ -390,35 +492,57 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
             </button>
           )}
         </div>
-        <Segmented
-          value={kindFilter}
-          onChange={(value) => setKindFilter(value as "" | RecycleKind)}
-          options={[
-            { value: "", label: "全部" },
-            { value: "mod", label: "Mod" },
-            { value: "snapshot", label: "快照" },
-          ]}
-        />
-        <span className="ml-auto text-[11px] text-faint">
-          删除的数据先进入回收站，只有彻底删除才会释放磁盘空间
-        </span>
-        {/* 关闭勾选列后表头没有全选入口，在筛选条补一个，作用于当前筛选结果 */}
-        {!showSelection && visible.length > 0 && (
-          <button
-            type="button"
-            className={cx(
-              "flex h-[26px] shrink-0 items-center gap-1.5 rounded-[8px] border px-2 text-[11px] transition-colors",
-              allSelected
-                ? "border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
-            )}
-            onClick={toggleSelectAll}
-            title={allSelected ? "取消全选" : "全选当前筛选结果"}
+        {/* 类型筛选与批量操作放在右侧同一组：全选 → 全部 / Mod / 快照 → 恢复所选 / 彻底删除 / 清空回收站 */}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {/* 全选：固定四个字宽度，切换「全选 / 取消选中」时右侧按钮不跳动 */}
+          {!showSelection && visible.length > 0 && (
+            <button
+              type="button"
+              className={cx(
+                "flex h-[26px] w-[70px] shrink-0 items-center justify-center rounded-[8px] border text-[11px] transition-colors",
+                selected.size > 0
+                  ? "border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
+              )}
+              onClick={toggleSelectAll}
+              title={selected.size > 0 ? "取消选中" : "全选当前筛选结果"}
+            >
+              {selected.size > 0 ? "取消选中" : "全选"}
+            </button>
+          )}
+          <Segmented
+            value={kindFilter}
+            onChange={(value) => setKindFilter(value as "" | RecycleKind)}
+            options={[
+              { value: "", label: "全部" },
+              { value: "mod", label: "Mod" },
+              { value: "snapshot", label: "快照" },
+            ]}
+          />
+          <GlassButton
+            size="sm"
+            onClick={() => startRestore([...selected])}
+            disabled={selected.size === 0 || busy}
           >
-            <Icon name={allSelected ? "check" : "grid"} size={11} />
-            {allSelected ? "取消全选" : "全选"}
-          </button>
-        )}
+            <Icon name="refresh" size={13} />
+            恢复所选
+          </GlassButton>
+          <GlassButton
+            size="sm"
+            onClick={() => setPurgeTargets([...selected])}
+            disabled={selected.size === 0 || busy}
+          >
+            <Icon name="trash" size={13} />
+            彻底删除
+          </GlassButton>
+          <GlassButton
+            size="sm"
+            onClick={() => setEmptyConfirm(true)}
+            disabled={totals.count === 0 || busy}
+          >
+            清空回收站
+          </GlassButton>
+        </div>
       </div>
 
       <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto">
@@ -496,6 +620,7 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
                     key={item.id}
                     data-row-key={item.id}
                     className={cx(isSelected && "row-selected", item.corrupt && "opacity-70")}
+                    onContextMenu={(event) => handleRowContextMenu(event, item)}
                   >
                     {showSelection && (
                       <td className="col-select">
@@ -576,6 +701,19 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
 
       {/* 名称悬浮卡片：portal 到 body，避免被表格滚动容器裁掉 */}
       {nameCard.node}
+
+      {/* 右键菜单：单条显示详情 / 恢复 / 彻底删除，多选显示批量恢复 / 删除 */}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          entries={
+            contextMenu.item ? singleMenuEntries(contextMenu.item) : batchMenuEntries()
+          }
+          onSelect={handleContextMenuSelect}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
 
       {/* 条目详情：基础信息 + 标签 / addonlist / 快照元数据 / 文件清单 */}
       {detailId && <RecycleDetailDialog id={detailId} onClose={() => setDetailId(null)} />}

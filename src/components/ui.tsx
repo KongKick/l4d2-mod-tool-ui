@@ -55,14 +55,19 @@ export function PanelHeader({ title, meta, actions, hint, className }: PanelHead
   return (
     <header
       className={cx(
-        "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3",
+        // 固定单行：多选计数等临时文案变宽时只压缩提示文字，不让操作按钮换行
+        "flex shrink-0 flex-nowrap items-center justify-between gap-3 border-b border-line px-4 py-3",
         className,
       )}
     >
-      <div className="flex min-w-0 items-baseline gap-2.5">
+      <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
         <h2 className="shrink-0 truncate text-[14px] font-semibold text-ink">{title}</h2>
-        {meta && <span className="min-w-0 truncate text-[11.5px] text-faint">{meta}</span>}
-        {hint}
+        {meta && <span className="min-w-0 shrink-0 truncate text-[11.5px] text-faint">{meta}</span>}
+        {hint && (
+          <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+            {hint}
+          </span>
+        )}
       </div>
       {actions && (
         // 最小高度对齐 sm 按钮：选中态切到 xs 按钮时头部高度不变，表格不会跳

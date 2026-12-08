@@ -3,6 +3,7 @@ import { getConflicts, type ConflictGroup, type ConflictResult } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { ConflictFileTree } from "./ConflictFileTree";
+import { ConflictModsDialog } from "./ConflictModsDialog";
 import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
 import { cx } from "../lib/cx";
 import { writeClipboardText } from "../lib/clipboard";
@@ -45,6 +46,9 @@ const SEVERITY_STYLE: Record<string, { border: string; badge: string; text: stri
 /** 折叠行里预览几个冲突文件：够看出冲突范围，又不至于把每行撑太高 */
 const PREVIEW_COUNT = 2;
 
+/** 折叠行里预览几个 Mod：超出后出现「查看全部 Mod」入口 */
+const PREVIEW_MOD_COUNT = 3;
+
 export function ConflictPanel({ onNotify }: Props) {
   const [result, setResult] = useState<ConflictResult | null>(null);
   const [running, setRunning] = useState(false);
@@ -53,6 +57,8 @@ export function ConflictPanel({ onNotify }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // 展开区的形态：列表便于逐条核对，树形便于看目录聚集情况
   const [viewMode, setViewMode] = useState<ViewMode>("list");
+  // 全部 Mod 弹窗：记录当前查看的冲突组
+  const [modsGroup, setModsGroup] = useState<ConflictGroup | null>(null);
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -60,6 +66,8 @@ export function ConflictPanel({ onNotify }: Props) {
       const data = await getConflicts();
       setResult(data);
       setExpanded(new Set());
+      // 重新检测后旧分组已失效，关闭可能残留的弹窗
+      setModsGroup(null);
     } catch (e) {
       onNotify("冲突检测失败：" + (e instanceof Error ? e.message : String(e)));
       setResult({ totalConflicts: 0, scannedVpks: 0, conflictGroups: [] });
@@ -208,61 +216,87 @@ export function ConflictPanel({ onNotify }: Props) {
                   open && "bg-[var(--card-bg)]",
                 )}
               >
-                <button
-                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[var(--card-bg)]"
-                  onClick={() => toggle(key)}
-                  title={open ? "收起文件列表" : "展开查看全部冲突文件"}
-                >
-                  <span className={cx("badge shrink-0", style.badge)}>
-                    {SEVERITY_LABEL[group.severity] ?? group.severity}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    {/* 第一行：冲突规模 + 涉及的 Mod */}
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className={cx("shrink-0 text-[11.5px] font-semibold", style.text)}>
-                        {group.fileCount} 个文件冲突
-                      </span>
-                      <span className="shrink-0 text-[10.5px] text-faint">
-                        {group.vpkFiles.length} 个 Mod
-                      </span>
-                      {group.vpkFiles.slice(0, 3).map((vpk) => (
-                        <span
-                          key={vpk.path}
-                          className="inline-flex min-w-0 max-w-[168px] items-center gap-1 rounded-[6px] border border-line bg-[var(--inset)] px-1.5 py-0.5"
-                          title={vpk.path}
-                        >
-                          <span className="truncate text-[10.5px] text-dim">{vpk.title || vpk.name}</span>
-                          {vpk.location === "workshop" && (
-                            <em className="shrink-0 text-[9px] not-italic text-[var(--violet)]">工坊</em>
-                          )}
-                        </span>
-                      ))}
-                      {group.vpkFiles.length > 3 && (
-                        <span className="shrink-0 font-mono text-[10.5px] text-faint">
-                          +{group.vpkFiles.length - 3}
-                        </span>
-                      )}
+                {/* 行内拆成独立按钮：主区域展开文件，右侧单独查看全部 Mod，
+                    避免 button 嵌套导致点击区域与键盘操作互相干扰。
+                    悬停高亮放在整行容器上，保证覆盖主区域、按钮与箭头 */}
+                <div className="flex w-full items-center transition-colors hover:bg-[var(--card-bg)]">
+                  <button
+                    className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left"
+                    onClick={() => toggle(key)}
+                    title={open ? "收起文件列表" : "展开查看全部冲突文件"}
+                  >
+                    <span className={cx("badge shrink-0", style.badge)}>
+                      {SEVERITY_LABEL[group.severity] ?? group.severity}
                     </span>
-                    {/* 第二行：折叠时也能看到具体是哪些文件，不用逐组展开 */}
-                    {group.files.length > 0 && (
-                      <span className="mt-0.5 flex min-w-0 items-baseline gap-1.5">
-                        <span className="truncate font-mono text-[10.5px] text-faint" title={group.files.join("\n")}>
-                          {preview}
+                    <span className="min-w-0 flex-1">
+                      {/* 第一行：冲突规模 + 涉及的 Mod */}
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className={cx("shrink-0 text-[11.5px] font-semibold", style.text)}>
+                          {group.fileCount} 个文件冲突
                         </span>
-                        {group.fileCount > PREVIEW_COUNT && (
-                          <span className="shrink-0 font-mono text-[10.5px] text-faint/70">
-                            等 {group.fileCount} 个
+                        <span className="shrink-0 text-[10.5px] text-faint">
+                          {group.vpkFiles.length} 个 Mod
+                        </span>
+                        {group.vpkFiles.slice(0, PREVIEW_MOD_COUNT).map((vpk) => (
+                          <span
+                            key={vpk.path}
+                            className="inline-flex min-w-0 max-w-[168px] items-center gap-1 rounded-[6px] border border-line bg-[var(--inset)] px-1.5 py-0.5"
+                            title={vpk.path}
+                          >
+                            <span className="truncate text-[10.5px] text-dim">
+                              {vpk.title || vpk.name}
+                            </span>
+                            {vpk.location === "workshop" && (
+                              <em className="shrink-0 text-[9px] not-italic text-[var(--violet)]">工坊</em>
+                            )}
+                          </span>
+                        ))}
+                        {group.vpkFiles.length > PREVIEW_MOD_COUNT && (
+                          <span className="shrink-0 font-mono text-[10.5px] text-faint">
+                            +{group.vpkFiles.length - PREVIEW_MOD_COUNT}
                           </span>
                         )}
                       </span>
-                    )}
-                  </span>
-                  <Icon
-                    name="chevron"
-                    size={13}
-                    className={cx("shrink-0 text-faint transition-transform", open && "rotate-90")}
-                  />
-                </button>
+                      {/* 第二行：折叠时也能看到具体是哪些文件，不用逐组展开 */}
+                      {group.files.length > 0 && (
+                        <span className="mt-0.5 flex min-w-0 items-baseline gap-1.5">
+                          <span className="truncate font-mono text-[10.5px] text-faint" title={group.files.join("\n")}>
+                            {preview}
+                          </span>
+                          {group.fileCount > PREVIEW_COUNT && (
+                            <span className="shrink-0 font-mono text-[10.5px] text-faint/70">
+                              等 {group.fileCount} 个
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  {/* 所有冲突组都提供完整 Mod 清单入口：2~3 个时与行内预览重复，
+                      但能直接看到完整文件名与路径，行为保持一致 */}
+                  <GlassButton
+                    size="xs"
+                    variant="ghost"
+                    className="mr-1 shrink-0 whitespace-nowrap"
+                    onClick={() => setModsGroup(group)}
+                    title={`查看全部 ${group.vpkFiles.length} 个 Mod`}
+                  >
+                    查看全部 Mod
+                  </GlassButton>
+                  <button
+                    type="button"
+                    className="shrink-0 py-2.5 pr-3 pl-1 text-faint transition-colors hover:text-ink"
+                    onClick={() => toggle(key)}
+                    title={open ? "收起文件列表" : "展开查看全部冲突文件"}
+                    aria-label={open ? "收起文件列表" : "展开文件列表"}
+                  >
+                    <Icon
+                      name="chevron"
+                      size={13}
+                      className={cx("transition-transform", open && "rotate-90")}
+                    />
+                  </button>
+                </div>
 
                 {open && (
                   <div className="border-t border-line bg-[var(--inset)]">
@@ -324,6 +358,20 @@ export function ConflictPanel({ onNotify }: Props) {
           })}
         </div>
       </div>
+
+      {/* 全部 Mod 弹窗：折叠行只预览 3 个，这里展示该冲突组涉及的全部 VPK */}
+      {modsGroup && (
+        <ConflictModsDialog
+          group={modsGroup}
+          onClose={() => setModsGroup(null)}
+          onNotify={onNotify}
+          onChanged={() => {
+            // 禁用/转移会改变冲突构成：先关闭弹窗，再重新检测
+            setModsGroup(null);
+            void run();
+          }}
+        />
+      )}
     </Panel>
   );
 }

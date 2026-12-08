@@ -1,5 +1,5 @@
 /**
- * 表格行的「资源管理器式」多选。
+ * 列表行（表格行或卡片行）的「资源管理器式」多选。
  *
  * <p>交互对齐 Windows 桌面：
  * - 空白处按住左键拖拽 → 拉出选框，框到的行都被选中（按 Ctrl 时为追加）；
@@ -13,6 +13,7 @@
  * - 位移小于 4px 视为点击，避免"手抖"变成框选；
  * - 靠近上下边缘时按帧自动滚动，方便跨屏选择；
  * - 选框只按行与矩形的纵向重叠判定，不要求完整包住行，符合 Windows 手感。
+ * - 行可以是 tr，也可以是卡片 div，只要带 data-row-key 并匹配 rowSelector。
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -137,6 +138,7 @@ export function useMarqueeSelect({
       el.classList.add("is-marquee");
       window.getSelection()?.removeAllRanges();
       base = append ? new Set(selectedRef.current) : new Set<string>();
+      // 触屏滚动的场景由浏览器接管；鼠标/触控笔拉框时才禁用文本选择
       if (!raf) raf = requestAnimationFrame(tick);
     };
 
@@ -172,7 +174,9 @@ export function useMarqueeSelect({
       if (event.button !== 0) return;
       const target = event.target as Element | null;
       if (!target) return;
-      if (target.closest(INTERACTIVE) || target.closest("thead")) return;
+      if (target.closest(INTERACTIVE)) return;
+      // 表头不参与选择；卡片式列表没有表头，此判断自然不命中
+      if (target.closest("thead")) return;
 
       // 点在滚动条上时不介入，否则拖动滚动条会被误判成框选
       const elRect = el.getBoundingClientRect();
@@ -189,7 +193,7 @@ export function useMarqueeSelect({
       base = null;
       scrollDir = 0;
       preDrag = new Set(selectedRef.current);
-      const row = target.closest<HTMLElement>("tr[data-row-key]");
+      const row = target.closest<HTMLElement>(rowSelector);
       pressedKey = row?.dataset.rowKey ?? null;
       el.setPointerCapture(event.pointerId);
     };

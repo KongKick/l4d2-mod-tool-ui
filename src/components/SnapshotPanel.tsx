@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   createSnapshot,
   deleteSnapshot,
@@ -11,13 +12,20 @@ import {
   SNAPSHOT_STREAM_URL,
   type SnapshotProgress,
   type SnapshotRestorePlan,
+  type SnapshotSortMode,
   type SnapshotSummary,
   type SnapshotType,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
-import { EmptyState, Modal, Panel, PanelHeader, PromptDialog, ConfirmDialog, RowAction, Segmented, Stat } from "./ui";
+import { FilterSelect } from "./FilterSelect";
+import { EmptyState, HighlightText, Modal, ModalField, Panel, PanelHeader, PromptDialog, ConfirmDialog, RowAction, Segmented, Stat } from "./ui";
+import { BatchRenameDialog } from "./BatchRenameDialog";
 import { cx } from "../lib/cx";
+import { useUiPrefs } from "../lib/uiPrefs";
+import { useMarqueeSelect } from "../lib/useMarqueeSelect";
+import { matchText } from "../lib/textSearch";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -29,6 +37,13 @@ const TYPE_LABEL: Record<SnapshotType, string> = {
   filename: "文件名快照",
   full: "完整备份",
 };
+
+/** 快照列表顺序 */
+const SNAPSHOT_SORT_OPTIONS: { value: SnapshotSortMode; label: string }[] = [
+  { value: "name", label: "名称排序" },
+  { value: "createdAt", label: "创建时间排序" },
+  { value: "updatedAt", label: "更新时间排序" },
+];
 
 const ACTION_LABEL: Record<string, string> = {
   enable: "启用",
@@ -115,10 +130,18 @@ function ProgressBody({ progress, fallback }: { progress: SnapshotProgress | nul
 }
 
 export function SnapshotPanel({ onNotify, onRestored }: Props) {
+  const [prefs, setPrefs] = useUiPrefs();
+  // 列表顺序保存在界面偏好里：切换页面再回来仍沿用上次选择
+  const sortMode = prefs.snapshotSortMode;
+  const sortAsc = prefs.snapshotSortAsc;
   const [snapshots, setSnapshots] = useState<SnapshotSummary[] | null>(null);
   const [loading, setLoading] = useState(false);
+  // 搜索词：按快照名称过滤，空格分隔多个关键词
+  const [search, setSearch] = useState("");
   const [name, setName] = useState("");
   const [type, setType] = useState<SnapshotType>("filename");
+  // 创建快照弹窗：名称与类型在弹窗内选择，页面上只留一个入口按钮
+  const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [plan, setPlan] = useState<SnapshotRestorePlan | null>(null);
@@ -133,18 +156,33 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
   const [checkingPlan, setCheckingPlan] = useState<SnapshotSummary | null>(null);
   // 执行恢复期间的弹窗进度
   const [restoring, setRestoring] = useState<SnapshotSummary | null>(null);
+  // 多选：卡片列表与 Windows 资源管理器一致，支持单击/框选/Shift 连选/Ctrl 反选
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 滚动容器既是框选定位父级，也是事件源
+  const listRef = useRef<HTMLDivElement>(null);
+  // 右键菜单：选中多行时弹批量菜单，否则弹该行的单条菜单
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    snapshot: SnapshotSummary | null;
+  } | null>(null);
+  // 批量改名 / 批量删除的目标集合：打开弹窗时冻结，避免操作期间选择变化
+  const [batchTargets, setBatchTargets] = useState<SnapshotSummary[]>([]);
+  const [batchRenameOpen, setBatchRenameOpen] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setSnapshots(await listSnapshots());
+      setSnapshots(await listSnapshots(sortMode, sortAsc));
     } catch (e) {
       onNotify("读取快照失败：" + (e instanceof Error ? e.message : String(e)));
       setSnapshots([]);
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [onNotify, sortMode, sortAsc]);
 
   useEffect(() => {
     load();
@@ -175,6 +213,7 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
     try {
       const created = await createSnapshot(cleaned, type);
       setName("");
+      setCreateOpen(false);
       onNotify(`快照已创建：${created.name}（${created.itemCount} 个文件）`);
       await load();
     } catch (e) {
@@ -278,7 +317,148 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
     }
   }
 
-  const totalBytes = (snapshots ?? []).reduce((sum, s) => sum + (s.totalBytes || 0), 0);
+  // 名称过滤后的可见快照：列表、全选、多选与体积统计都基于它
+  const visible = useMemo(() => {
+    const list = snapshots ?? [];
+    if (!search.trim()) return list;
+    return list.filter((snapshot) =>
+      matchText(snapshot, search, [{ label: "快照名", text: (item) => item.name }]),
+    );
+  }, [snapshots, search]);
+
+  const totalBytes = visible.reduce((sum, s) => sum + (s.totalBytes || 0), 0);
+
+  // 当前可见顺序供 Shift 连选用；列表变化后清掉已不存在的选中项
+  const orderedIds = useMemo(() => visible.map((s) => s.id), [visible]);
+  useEffect(() => {
+    setSelected((prev) => {
+      const alive = new Set(orderedIds);
+      const next = new Set([...prev].filter((id) => alive.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [orderedIds]);
+
+  const marquee = useMarqueeSelect({
+    containerRef: listRef,
+    rowSelector: ".card-row[data-row-key]",
+    orderedKeys: orderedIds,
+    selected,
+    onChange: setSelected,
+    enabled: true,
+  });
+
+  function toggleSelectAll() {
+    // 有任意选中时整体取消，否则选中当前可见的全部快照
+    setSelected(selected.size > 0 ? new Set() : new Set(orderedIds));
+  }
+
+  /** 选中集对应的快照，按当前列表顺序；批量操作统一按这个顺序展示与执行 */
+  const selectedSnapshots = useMemo(() => visible.filter((s) => selected.has(s.id)), [visible, selected]);
+
+  /** 右键：选中多行时弹批量菜单，单击未选中行时先选中它再弹单条菜单 */
+  function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>, snapshot: SnapshotSummary) {
+    event.preventDefault();
+    // 右键落在未选中的行上：先把它设为唯一选中项，与资源管理器一致
+    if (!selected.has(snapshot.id)) {
+      setSelected(new Set([snapshot.id]));
+      setContextMenu({ x: event.clientX, y: event.clientY, snapshot });
+      return;
+    }
+    // 已选中且多选：弹批量菜单；只选中它自己时弹单条菜单
+    const multi = selected.size > 1;
+    setContextMenu({ x: event.clientX, y: event.clientY, snapshot: multi ? null : snapshot });
+  }
+
+  /** 单条右键菜单 */
+  function singleMenuEntries(snapshot: SnapshotSummary): ContextMenuEntry[] {
+    return [
+      { id: "restore", label: "恢复", icon: "refresh", disabled: snapshot.corrupt || busyId === snapshot.id },
+      { id: "rename", label: "改名", icon: "edit", disabled: snapshot.corrupt },
+      "divider",
+      { id: "delete", label: "删除", icon: "trash", tone: "danger", disabled: busyId === snapshot.id },
+    ];
+  }
+
+  /** 批量右键菜单：只列出对当前选中集有意义的动作 */
+  function batchMenuEntries(): ContextMenuEntry[] {
+    return [
+      { id: "batchRename", label: `批量改名（${selected.size}）`, icon: "edit", disabled: batchBusy },
+      { id: "batchDelete", label: `批量删除（${selected.size}）`, icon: "trash", tone: "danger", disabled: batchBusy },
+    ];
+  }
+
+  /** 打开批量改名 / 批量删除：冻结当前选中集，关闭右键菜单 */
+  function handleContextMenuSelect(id: string) {
+    const target = contextMenu?.snapshot ?? null;
+    setContextMenu(null);
+    if (id === "restore") {
+      if (target) void previewRestore(target);
+    } else if (id === "rename") {
+      if (target) handleRename(target);
+    } else if (id === "delete") {
+      if (target) handleDelete(target);
+    } else if (id === "batchRename") {
+      if (selectedSnapshots.length === 0) return;
+      setBatchTargets(selectedSnapshots);
+      setBatchRenameOpen(true);
+    } else if (id === "batchDelete") {
+      if (selectedSnapshots.length === 0) return;
+      setBatchTargets(selectedSnapshots);
+      setBatchDeleteOpen(true);
+    }
+  }
+
+  /** 批量改名：逐条提交，成功与失败分别统计，最后一次性提示 */
+  async function submitBatchRename(nextNames: string[]) {
+    setBatchBusy(true);
+    let ok = 0;
+    const failed: string[] = [];
+    for (let i = 0; i < batchTargets.length; i += 1) {
+      const target = batchTargets[i];
+      const next = nextNames[i];
+      if (next === target.name) continue;
+      try {
+        await renameSnapshot(target.id, next);
+        ok += 1;
+      } catch (e) {
+        failed.push(`${target.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setBatchBusy(false);
+    setBatchRenameOpen(false);
+    setBatchTargets([]);
+    if (failed.length > 0) {
+      onNotify(`改名完成 ${ok} 个，失败 ${failed.length} 个：${failed[0]}`);
+    } else {
+      onNotify(`已改名 ${ok} 个快照`);
+    }
+    await load();
+  }
+
+  /** 批量删除：逐个移入回收站，失败逐条计数后统一提示 */
+  async function confirmBatchDelete() {
+    setBatchBusy(true);
+    let ok = 0;
+    const failed: string[] = [];
+    for (const target of batchTargets) {
+      try {
+        await deleteSnapshot(target.id);
+        ok += 1;
+      } catch (e) {
+        failed.push(`${target.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setBatchBusy(false);
+    setBatchDeleteOpen(false);
+    setBatchTargets([]);
+    setSelected(new Set());
+    if (failed.length > 0) {
+      onNotify(`删除完成 ${ok} 个，失败 ${failed.length} 个：${failed[0]}`);
+    } else {
+      onNotify(`已将 ${ok} 个快照移入回收站`);
+    }
+    await load();
+  }
 
   return (
     <>
@@ -287,20 +467,40 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
           title="快照"
           meta={
             snapshots && (
-              <span>
-                {snapshots.length} 个 · {formatSize(totalBytes)}
+              <span className="flex items-center gap-2.5 whitespace-nowrap">
+                <span>
+                  {search.trim() ? `${visible.length} / ${snapshots.length} 个` : `${snapshots.length} 个`}
+                  {" · "}
+                  {formatSize(totalBytes)}
+                </span>
+                {selected.size > 0 && (
+                  <span className="text-[var(--accent)]">已选 {selected.size}</span>
+                )}
               </span>
             )
           }
-          hint={
-            <span className="min-w-0 text-[11px] leading-relaxed text-faint">
-              {type === "filename"
-                ? "文件名快照只记录根目录 VPK 名称与启停状态，不复制文件，秒级完成。"
-                : "完整备份会把根目录 VPK、同名图片和 addonlist.txt 打包成 zip，带 SHA-256 校验。"}
-            </span>
-          }
           actions={
             <>
+              <FilterSelect
+                value={sortMode}
+                onChange={(value) => setPrefs({ snapshotSortMode: value })}
+                icon="sort"
+                label={
+                  SNAPSHOT_SORT_OPTIONS.find((option) => option.value === sortMode)?.label ??
+                  "创建时间排序"
+                }
+                title="列表顺序"
+                active={false}
+                options={SNAPSHOT_SORT_OPTIONS}
+              />
+              <GlassButton
+                size="sm"
+                onClick={() => setPrefs({ snapshotSortAsc: !sortAsc })}
+                title={sortAsc ? "当前正序，点击切换为倒序" : "当前倒序，点击切换为正序"}
+              >
+                <Icon name="sort" size={13} className={sortAsc ? undefined : "rotate-180"} />
+                {sortAsc ? "正序" : "倒序"}
+              </GlassButton>
               <GlassButton size="sm" onClick={handleOpenDirectory}>
                 <Icon name="folder" size={13} />
                 快照目录
@@ -313,40 +513,55 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
           }
         />
 
-        {/* 创建条：名称 + 类型 + 创建，单行完成最常见操作 */}
+        {/* 搜索条：按快照名称过滤，支持空格分隔的多关键词；全选与创建放在同一行 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-          <div className="relative min-w-[220px] flex-1">
+          {/* 搜索框自适应铺满剩余宽度，与服务器页一致 */}
+          <div className="relative min-w-[180px] flex-1">
             <Icon
-              name="plus"
+              name="search"
               size={13}
               className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
             />
             <input
-              className="field pl-8"
-              placeholder="快照名称，如：全开档 / 纯净档"
-              value={name}
-              maxLength={80}
-              onChange={(e) => setName(e.currentTarget.value)}
+              className={cx("field pl-8", search ? "pr-8" : "pr-3")}
+              placeholder="搜索快照名称…"
+              value={search}
+              onChange={(e) => setSearch(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleCreate();
+                if (e.key === "Escape") setSearch("");
               }}
             />
+            {search && (
+              <button
+                type="button"
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[5px] p-0.5 text-faint transition-colors hover:text-ink"
+                title="清空搜索"
+                aria-label="清空搜索"
+                onClick={() => setSearch("")}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            )}
           </div>
-          <Segmented
-            value={type}
-            onChange={setType}
-            options={[
-              { value: "filename", label: "文件名快照" },
-              { value: "full", label: "完整备份" },
-            ]}
-          />
-          <GlassButton variant="primary" size="sm" onClick={handleCreate} disabled={creating}>
+          {/* 多选后没有单独的批量删除入口：仍按行内「删除」逐个处理 */}
+          {orderedIds.length > 0 && (
+            // 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动
+            <GlassButton size="sm" className="min-w-[70px]" onClick={toggleSelectAll} disabled={loading}>
+              {selected.size > 0 ? "取消选中" : "全选"}
+            </GlassButton>
+          )}
+          <GlassButton
+            variant="primary"
+            size="sm"
+            onClick={() => setCreateOpen(true)}
+          >
             <Icon name="plus" size={13} />
-            {creating ? "创建中…" : "创建快照"}
+            创建快照
           </GlassButton>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div ref={listRef} className="relative min-h-0 flex-1 overflow-auto p-3">
+          {marquee && <div className="marquee-box" style={marquee} />}
           {snapshots === null && (
             <div className="space-y-2">
               {Array.from({ length: 4 }).map((_, i) => (
@@ -369,53 +584,68 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
             />
           )}
 
-          {snapshots && snapshots.length > 0 && (
+          {snapshots !== null && snapshots.length > 0 && visible.length === 0 && (
+            <EmptyState
+              icon="search"
+              title="没有匹配的快照"
+              desc={`没有名称包含「${search.trim()}」的快照，试试其他关键词。`}
+            />
+          )}
+
+          {visible.length > 0 && (
             <div className="space-y-2">
-              {snapshots.map((snapshot) => (
-                <div
-                  key={snapshot.id}
-                  className={cx(
-                    "group flex items-center gap-4 rounded-[var(--radius)] border px-4 py-3 transition-colors",
-                    snapshot.corrupt
-                      ? "border-[color-mix(in_srgb,var(--danger)_26%,transparent)] bg-[color-mix(in_srgb,var(--danger)_7%,transparent)]"
-                      : "border-line bg-[var(--card-bg-soft)] hover:bg-[var(--card-bg)]",
-                  )}
-                >
-                  <span
+              {visible.map((snapshot) => {
+                const isSelected = selected.has(snapshot.id);
+                return (
+                  <div
+                    key={snapshot.id}
+                    data-row-key={snapshot.id}
+                    onContextMenu={(event) => handleRowContextMenu(event, snapshot)}
                     className={cx(
-                      "tile h-9 w-9",
-                      snapshot.type === "full" ? "text-[var(--accent)]" : "text-[var(--info)]",
+                      "card-row group flex items-center gap-4 rounded-[var(--radius)] border px-4 py-3",
+                      snapshot.corrupt
+                        ? "border-[color-mix(in_srgb,var(--danger)_26%,transparent)] bg-[color-mix(in_srgb,var(--danger)_7%,transparent)]"
+                        : "border-line bg-[var(--card-bg-soft)] hover:bg-[var(--card-bg)]",
+                      isSelected && "is-selected",
                     )}
                   >
-                    <Icon name={snapshot.type === "full" ? "shield" : "layers"} size={16} />
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate text-[12.5px] font-semibold text-ink">{snapshot.name}</span>
-                      <span className="chip">{TYPE_LABEL[snapshot.type] ?? snapshot.type}</span>
-                      {snapshot.hasAddonList && <span className="chip chip-tag">含 addonlist</span>}
-                      {snapshot.corrupt && <span className="badge badge-warn">已损坏</span>}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-faint">
-                      <span className="font-mono">{formatTime(snapshot.createdAt)}</span>
-                      <span className="text-faint/50">·</span>
-                      <span>{snapshot.itemCount} 个 Mod</span>
-                      <span className="text-faint/50">·</span>
-                      <span>{formatSize(snapshot.totalBytes)}</span>
-                      {snapshot.corrupt && snapshot.error && (
-                        <>
-                          <span className="text-faint/50">·</span>
-                          <span className="text-[var(--danger)]">{snapshot.error}</span>
-                        </>
+                    <span
+                      className={cx(
+                        "tile h-9 w-9",
+                        snapshot.type === "full" ? "text-[var(--accent)]" : "text-[var(--info)]",
                       )}
-                    </div>
-                  </div>
+                    >
+                      <Icon name={snapshot.type === "full" ? "shield" : "layers"} size={16} />
+                    </span>
 
-                  <div className="flex shrink-0 items-center gap-1">
-                    <RowAction
-                      variant="glass"
-                      onClick={() => previewRestore(snapshot)}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-[12.5px] font-semibold text-ink">
+                          <HighlightText text={snapshot.name} query={search} />
+                        </span>
+                        <span className="chip">{TYPE_LABEL[snapshot.type] ?? snapshot.type}</span>
+                        {snapshot.hasAddonList && <span className="chip chip-tag">含 addonlist</span>}
+                        {snapshot.corrupt && <span className="badge badge-warn">已损坏</span>}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-faint">
+                        <span className="font-mono">{formatTime(snapshot.createdAt)}</span>
+                        <span className="text-faint/50">·</span>
+                        <span>{snapshot.itemCount} 个 Mod</span>
+                        <span className="text-faint/50">·</span>
+                        <span>{formatSize(snapshot.totalBytes)}</span>
+                        {snapshot.corrupt && snapshot.error && (
+                          <>
+                            <span className="text-faint/50">·</span>
+                            <span className="text-[var(--danger)]">{snapshot.error}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <RowAction
+                        variant="glass"
+                        onClick={() => previewRestore(snapshot)}
                       disabled={snapshot.corrupt || busyId === snapshot.id}
                     >
                       {planLoading && busyId === snapshot.id ? "检查中…" : "恢复"}
@@ -432,12 +662,77 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
                       删除
                     </RowAction>
                   </div>
-                </div>
-              ))}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
       </Panel>
+
+      {/* 创建快照弹窗：名称 + 类型，提交后由进度弹窗接管 */}
+      {createOpen && (
+        <Modal
+          title="创建快照"
+          subtitle="记录当前 Mod 的启停状态，之后可一键还原"
+          size="sm"
+          onClose={() => !creating && setCreateOpen(false)}
+          dismissable={!creating}
+          showClose={!creating}
+          footer={
+            <>
+              <GlassButton
+                size="sm"
+                variant="ghost"
+                onClick={() => setCreateOpen(false)}
+                disabled={creating}
+              >
+                取消
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="primary"
+                onClick={handleCreate}
+                disabled={creating || name.trim() === ""}
+              >
+                <Icon name="plus" size={13} />
+                {creating ? "创建中…" : "创建快照"}
+              </GlassButton>
+            </>
+          }
+        >
+          <ModalField label="快照名称">
+            <input
+              className="field"
+              placeholder="如：全开档 / 纯净档"
+              value={name}
+              maxLength={80}
+              autoFocus
+              onChange={(e) => setName(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleCreate();
+              }}
+            />
+          </ModalField>
+
+          <ModalField label="快照类型">
+            <Segmented
+              value={type}
+              onChange={setType}
+              options={[
+                { value: "filename", label: "文件名快照" },
+                { value: "full", label: "完整备份" },
+              ]}
+            />
+          </ModalField>
+
+          <p className="rounded-[10px] border border-line bg-[var(--card-bg-soft)] px-3 py-2 text-[11px] leading-relaxed text-faint">
+            {type === "filename"
+              ? "文件名快照只记录根目录 VPK 名称与启停状态，不复制文件，秒级完成。"
+              : "完整备份会把根目录 VPK、同名图片和 addonlist.txt 打包成 zip，带 SHA-256 校验。"}
+          </p>
+        </Modal>
+      )}
 
       {/* 创建进度弹窗：创建期间展示，完成后自动关闭并刷新列表 */}
       {creating && (
@@ -445,6 +740,7 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
           title="正在创建快照"
           subtitle={type === "filename" ? "文件名快照" : "完整备份"}
           size="sm"
+          zIndex={60}
           onClose={() => undefined}
           dismissable={false}
           showClose={false}
@@ -500,6 +796,53 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
         >
           <ProgressBody progress={progress} fallback="正在准备恢复…" />
         </Modal>
+      )}
+
+      {/* 卡片右键菜单：单条与批量共用 Mod 库那套毛玻璃浮层 */}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          entries={contextMenu.snapshot ? singleMenuEntries(contextMenu.snapshot) : batchMenuEntries()}
+          onSelect={handleContextMenuSelect}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* 批量改名：弹窗内实时预览，提交时逐条改名 */}
+      {batchRenameOpen && (
+        <BatchRenameDialog
+          names={batchTargets.map((s) => s.name)}
+          busy={batchBusy}
+          onClose={() => {
+            if (batchBusy) return;
+            setBatchRenameOpen(false);
+            setBatchTargets([]);
+          }}
+          onSubmit={(nextNames) => void submitBatchRename(nextNames)}
+        />
+      )}
+
+      {/* 批量删除确认：逐个移入回收站，失败逐条提示 */}
+      {batchDeleteOpen && (
+        <ConfirmDialog
+          title="删除所选快照"
+          message={`确定删除选中的 ${batchTargets.length} 个快照？`}
+          details={[
+            "快照会移入回收站，可在回收站恢复",
+            "逐个删除，遇到损坏或占用会跳过并在完成后提示",
+          ]}
+          confirmText="删除"
+          tone="danger"
+          icon="trash"
+          busy={batchBusy}
+          onCancel={() => {
+            if (batchBusy) return;
+            setBatchDeleteOpen(false);
+            setBatchTargets([]);
+          }}
+          onConfirm={() => void confirmBatchDelete()}
+        />
       )}
 
       {plan && (

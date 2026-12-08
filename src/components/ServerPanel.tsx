@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   deleteServer,
@@ -13,16 +14,30 @@ import {
   type RecentServer,
   type SavedServer,
   type ServerImportResult,
+  type ServerSortMode,
   type ServerStatus,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
+import { FilterSelect } from "./FilterSelect";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
+import { useUiPrefs } from "../lib/uiPrefs";
+import { useMarqueeSelect } from "../lib/useMarqueeSelect";
+import { cx } from "../lib/cx";
 import { EmptyState, Modal, ModalField, ConfirmDialog, Panel, PanelHeader, RowAction } from "./ui";
+import { BatchEditServerDialog } from "./BatchEditServerDialog";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 interface Props {
   onNotify: (msg: string) => void;
 }
+
+/** 服务器收藏列表顺序 */
+const SERVER_SORT_OPTIONS: { value: ServerSortMode; label: string }[] = [
+  { value: "name", label: "名称排序" },
+  { value: "createdAt", label: "创建时间排序" },
+  { value: "updatedAt", label: "更新时间排序" },
+];
 
 type StatusMap = Record<string, ServerStatus | "loading">;
 
@@ -43,6 +58,10 @@ function describeImport(result: ServerImportResult): string {
 }
 
 export function ServerPanel({ onNotify }: Props) {
+  const [prefs, setPrefs] = useUiPrefs();
+  // 列表顺序保存在界面偏好里：切换页面再回来仍沿用上次选择
+  const sortMode = prefs.serverSortMode;
+  const sortAsc = prefs.serverSortAsc;
   const [servers, setServers] = useState<SavedServer[]>([]);
   const [recent, setRecent] = useState<RecentServer[]>([]);
   const [statuses, setStatuses] = useState<StatusMap>({});
@@ -60,6 +79,25 @@ export function ServerPanel({ onNotify }: Props) {
   const [pasteText, setPasteText] = useState("");
   const [importBusy, setImportBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  // 多选：与快照页一致，支持框选 / 单击 / Shift 连选 / Ctrl 反选 / Esc 还原
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const listRef = useRef<HTMLDivElement>(null);
+  // 右键菜单：选中多行时弹批量菜单，否则弹该行的单条菜单
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    server: SavedServer | null;
+  } | null>(null);
+  // 导入方式下拉：合并「粘贴导入 / 文件导入」两个入口
+  const [importMenu, setImportMenu] = useState<{ x: number; y: number } | null>(null);
+  // 服务器直连弹窗：原先的直连条改为弹窗入口
+  const [connectOpen, setConnectOpen] = useState(false);
+  // 批量删除目标：打开确认弹窗时冻结，避免操作期间选择变化
+  const [batchTargets, setBatchTargets] = useState<SavedServer[]>([]);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  // 批量编辑弹窗与提交中的忙碌态
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   /** 收藏过滤：名称或地址不区分大小写包含匹配 */
   const visibleServers = useMemo(() => {
@@ -74,7 +112,7 @@ export function ServerPanel({ onNotify }: Props) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const storage = await getServers();
+      const storage = await getServers(sortMode, sortAsc);
       setServers(storage.servers);
       setRecent(storage.recent);
       void refreshStatuses(storage.servers);
@@ -83,7 +121,7 @@ export function ServerPanel({ onNotify }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [onNotify, sortMode, sortAsc]);
 
   useEffect(() => {
     load();
@@ -113,14 +151,17 @@ export function ServerPanel({ onNotify }: Props) {
     }
   }
 
-  async function connect(name: string, target: string) {
+  /** 调起 Steam 连接；返回是否成功，供直连弹窗决定是否关闭 */
+  async function connect(name: string, target: string): Promise<boolean> {
     try {
       await joinServer(name, target);
       onNotify(`已调起 Steam 连接 ${target}`);
       const storage = await getServers();
       setRecent(storage.recent);
+      return true;
     } catch (e) {
       onNotify("连接失败：" + (e instanceof Error ? e.message : String(e)));
+      return false;
     }
   }
 
@@ -130,8 +171,11 @@ export function ServerPanel({ onNotify }: Props) {
       onNotify("请输入服务器地址，如 1.2.3.4:27015");
       return;
     }
-    await connect(target, target);
+    const ok = await connect(target, target);
+    if (!ok) return;
     setAddress("");
+    // 成功后关闭弹窗；失败时保留输入方便重试
+    setConnectOpen(false);
   }
 
   async function handleSave() {
@@ -168,25 +212,35 @@ export function ServerPanel({ onNotify }: Props) {
     }
   }
 
-  /** 复制配置：把当前收藏导出为 JSON 并写入剪贴板 */
-  async function handleCopyConfig() {
-    if (servers.length === 0) {
+  /** 复制配置：有选中时只复制选中项，否则复制全部收藏 */
+  async function handleCopyConfig(targets?: SavedServer[]) {
+    const list = targets ?? [];
+    const scoped = list.length > 0;
+    const count = scoped ? list.length : servers.length;
+    if (count === 0) {
       onNotify("还没有收藏服务器，没有可复制的配置");
       return;
     }
     try {
-      const json = await exportServerConfig();
+      const json = await exportServerConfig(scoped ? list.map((server) => server.id) : undefined);
       await writeClipboardText(json);
-      onNotify(`已复制 ${servers.length} 台服务器的配置，可粘贴到别处导入`);
+      onNotify(
+        scoped
+          ? `已复制选中 ${count} 台服务器的配置，可粘贴到别处导入`
+          : `已复制全部 ${count} 台服务器的配置，可粘贴到别处导入`,
+      );
     } catch (e) {
       onNotify("复制配置失败：" + (e instanceof Error ? e.message : String(e)));
     }
   }
 
-  /** 导出文件：选保存路径后由后端写入 JSON */
-  async function handleExportFile() {
+  /** 导出文件：有选中时只导出选中项，否则导出全部；选保存路径后由后端写入 JSON */
+  async function handleExportFile(targets?: SavedServer[]) {
     if (exportBusy) return;
-    if (servers.length === 0) {
+    const list = targets ?? [];
+    const scoped = list.length > 0;
+    const count = scoped ? list.length : servers.length;
+    if (count === 0) {
       onNotify("还没有收藏服务器，没有可导出的配置");
       return;
     }
@@ -196,14 +250,21 @@ export function ServerPanel({ onNotify }: Props) {
     }
     try {
       const target = await save({
-        title: "导出服务器配置",
+        title: scoped ? "导出选中服务器配置" : "导出全部服务器配置",
         defaultPath: "servers.json",
         filters: [{ name: "JSON 文件", extensions: ["json"] }],
       });
       if (!target) return;
       setExportBusy(true);
-      const written = await exportServerConfigFile(target);
-      onNotify(`已导出 ${servers.length} 台服务器 → ${written}`);
+      const written = await exportServerConfigFile(
+        target,
+        scoped ? list.map((server) => server.id) : undefined,
+      );
+      onNotify(
+        scoped
+          ? `已导出选中 ${count} 台服务器 → ${written}`
+          : `已导出全部 ${count} 台服务器 → ${written}`,
+      );
     } catch (e) {
       onNotify("导出失败：" + (e instanceof Error ? e.message : String(e)));
     } finally {
@@ -289,27 +350,240 @@ export function ServerPanel({ onNotify }: Props) {
     );
   }
 
+  // 当前可见顺序供 Shift 连选用；搜索变化后清掉已不可见的选中项
+  const visibleIds = useMemo(() => visibleServers.map((server) => server.id), [visibleServers]);
+  useEffect(() => {
+    setSelected((prev) => {
+      const alive = new Set(visibleIds);
+      const next = new Set([...prev].filter((id) => alive.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleIds]);
+
+  // 与快照页同一套交互：空白拖拽框选、Shift 连选、Ctrl 反选、Esc 还原
+  const marquee = useMarqueeSelect({
+    containerRef: listRef,
+    rowSelector: ".card-row[data-row-key]",
+    orderedKeys: visibleIds,
+    selected,
+    onChange: setSelected,
+    enabled: true,
+  });
+
+  function toggleSelectAll() {
+    // 有任意选中时整体取消，否则选中当前可见的全部服务器
+    setSelected(selected.size > 0 ? new Set() : new Set(visibleIds));
+  }
+
+  /** 选中集对应的服务器，按当前列表顺序；批量操作统一按这个顺序执行 */
+  const selectedServers = useMemo(
+    () => visibleServers.filter((server) => selected.has(server.id)),
+    [visibleServers, selected],
+  );
+
+  /** 右键：落在未选中行上先把它设为唯一选中项；已多选时弹批量菜单 */
+  function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>, server: SavedServer) {
+    event.preventDefault();
+    if (!selected.has(server.id)) {
+      setSelected(new Set([server.id]));
+      setContextMenu({ x: event.clientX, y: event.clientY, server });
+      return;
+    }
+    const multi = selected.size > 1;
+    setContextMenu({ x: event.clientX, y: event.clientY, server: multi ? null : server });
+  }
+
+  /** 单条右键菜单 */
+  function singleMenuEntries(): ContextMenuEntry[] {
+    return [
+      { id: "join", label: "加入服务器", icon: "power" },
+      { id: "edit", label: "编辑", icon: "edit" },
+      "divider",
+      { id: "delete", label: "删除收藏", icon: "trash", tone: "danger" },
+    ];
+  }
+
+  /** 批量右键菜单：只列出对当前选中集有意义的动作 */
+  function batchMenuEntries(): ContextMenuEntry[] {
+    return [
+      { id: "batchEdit", label: `批量编辑（${selected.size}）`, icon: "edit", disabled: batchBusy },
+      "divider",
+      { id: "copySelected", label: `复制选中配置（${selected.size}）`, icon: "share" },
+      { id: "exportSelected", label: `导出选中配置（${selected.size}）`, icon: "download", disabled: exportBusy },
+      "divider",
+      { id: "batchDelete", label: `批量删除（${selected.size}）`, icon: "trash", tone: "danger", disabled: batchBusy },
+    ];
+  }
+
+  function handleContextMenuSelect(id: string) {
+    const target = contextMenu?.server ?? null;
+    setContextMenu(null);
+    if (id === "join") {
+      if (target) void connect(target.name, target.address);
+    } else if (id === "edit") {
+      if (target) setEditing({ ...target });
+    } else if (id === "delete") {
+      if (target) handleDelete(target);
+    } else if (id === "batchEdit") {
+      if (selectedServers.length === 0) return;
+      setBatchTargets(selectedServers);
+      setBatchEditOpen(true);
+    } else if (id === "copySelected") {
+      if (selectedServers.length === 0) return;
+      void handleCopyConfig(selectedServers);
+    } else if (id === "exportSelected") {
+      if (selectedServers.length === 0) return;
+      void handleExportFile(selectedServers);
+    } else if (id === "batchDelete") {
+      if (selectedServers.length === 0) return;
+      setBatchTargets(selectedServers);
+      setBatchDeleteOpen(true);
+    }
+  }
+
+  /** 批量编辑：逐条保存，失败逐条计数后统一提示 */
+  async function submitBatchEdit(updates: { id: string; name: string; address: string }[]) {
+    setBatchBusy(true);
+    let ok = 0;
+    const failed: string[] = [];
+    for (const update of updates) {
+      const origin = batchTargets.find((server) => server.id === update.id);
+      if (!origin) continue;
+      if (origin.name === update.name && origin.address === update.address) continue;
+      try {
+        await saveServer({
+          id: update.id,
+          name: update.name,
+          address: update.address,
+          weight: origin.weight,
+        });
+        ok += 1;
+      } catch (e) {
+        failed.push(`${origin.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setBatchBusy(false);
+    setBatchEditOpen(false);
+    setBatchTargets([]);
+    if (failed.length > 0) {
+      onNotify(`保存完成 ${ok} 台，失败 ${failed.length} 台：${failed[0]}`);
+    } else if (ok === 0) {
+      onNotify("没有需要修改的服务器");
+    } else {
+      onNotify(`已更新 ${ok} 台服务器`);
+    }
+    await load();
+  }
+
+  /** 批量删除：逐个删除收藏，失败逐条计数后统一提示 */
+  async function confirmBatchDelete() {
+    setBatchBusy(true);
+    let ok = 0;
+    const failed: string[] = [];
+    for (const target of batchTargets) {
+      try {
+        await deleteServer(target.id);
+        ok += 1;
+      } catch (e) {
+        failed.push(`${target.name}：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setBatchBusy(false);
+    setBatchDeleteOpen(false);
+    setBatchTargets([]);
+    setSelected(new Set());
+    if (failed.length > 0) {
+      onNotify(`删除完成 ${ok} 个，失败 ${failed.length} 个：${failed[0]}`);
+    } else {
+      onNotify(`已删除 ${ok} 台收藏服务器`);
+    }
+    await load();
+  }
+
   return (
     <>
       <Panel className="h-full">
         <PanelHeader
           title="服务器"
-          meta={<span>{servers.length} 个收藏</span>}
+          meta={
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              <span>{servers.length} 个收藏</span>
+              {selected.size > 0 && (
+                <span className="text-[var(--accent)]">已选 {selected.size}</span>
+              )}
+            </span>
+          }
           actions={
             <>
+              {/* 复制 / 导出：有选中时只作用于选中项，无选中时作用于全部收藏 */}
+              <GlassButton
+                size="sm"
+                onClick={() => handleCopyConfig(selectedServers.length > 0 ? selectedServers : undefined)}
+                title={
+                  selected.size > 0
+                    ? `复制选中的 ${selected.size} 台服务器配置到剪贴板`
+                    : "复制全部收藏配置到剪贴板"
+                }
+              >
+                <Icon name="share" size={13} />
+                {selected.size > 0 ? "复制选中配置" : "复制全部配置"}
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                onClick={() => handleExportFile(selectedServers.length > 0 ? selectedServers : undefined)}
+                disabled={exportBusy}
+                title={
+                  selected.size > 0
+                    ? `把选中的 ${selected.size} 台服务器导出为 JSON 文件`
+                    : "把全部收藏导出为 JSON 文件"
+                }
+              >
+                <Icon name="download" size={13} />
+                {exportBusy ? "导出中…" : selected.size > 0 ? "导出选中配置" : "导出全部配置"}
+              </GlassButton>
+              {/* 导入合并为一个下拉按钮：粘贴 / 文件两种来源 */}
+              <GlassButton
+                size="sm"
+                disabled={importBusy}
+                title="导入服务器配置"
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setImportMenu({ x: rect.left, y: rect.bottom });
+                }}
+              >
+                <Icon name="import" size={13} />
+                {importBusy ? "导入中…" : "导入"}
+                <Icon name="chevron" size={11} className="rotate-90 text-faint" />
+              </GlassButton>
+              <FilterSelect
+                value={sortMode}
+                onChange={(value) => setPrefs({ serverSortMode: value })}
+                icon="sort"
+                label={
+                  SERVER_SORT_OPTIONS.find((option) => option.value === sortMode)?.label ??
+                  "创建时间排序"
+                }
+                title="列表顺序"
+                active={false}
+                options={SERVER_SORT_OPTIONS}
+              />
+              <GlassButton
+                size="sm"
+                onClick={() => setPrefs({ serverSortAsc: !sortAsc })}
+                title={sortAsc ? "当前正序，点击切换为倒序" : "当前倒序，点击切换为正序"}
+              >
+                <Icon name="sort" size={13} className={sortAsc ? undefined : "rotate-180"} />
+                {sortAsc ? "正序" : "倒序"}
+              </GlassButton>
               <GlassButton size="sm" onClick={() => refreshStatuses(servers)} disabled={loading}>
                 <Icon name="refresh" size={13} />
                 刷新状态
-              </GlassButton>
-              <GlassButton variant="primary" size="sm" onClick={() => setEditing({ name: "", address: "" })}>
-                <Icon name="plus" size={13} />
-                添加服务器
               </GlassButton>
             </>
           }
         />
 
-        {/* 搜索 + 数据管理：搜索只过滤收藏列表；配置导入导出与列表筛选互不影响 */}
+        {/* 搜索 + 数据管理 + 添加：搜索只过滤收藏列表；导入导出与列表筛选互不影响 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
           <div className="relative min-w-[180px] flex-1">
             <Icon
@@ -322,60 +596,54 @@ export function ServerPanel({ onNotify }: Props) {
               placeholder="搜索服务器名称"
               value={search}
               onChange={(e) => setSearch(e.currentTarget.value)}
-            />
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span className="mr-0.5 text-[10.5px] font-semibold tracking-[0.1em] text-faint uppercase">
-              数据管理
-            </span>
-            <GlassButton size="sm" onClick={handleCopyConfig} title="复制当前收藏配置到剪贴板">
-              <Icon name="share" size={13} />
-              复制配置
-            </GlassButton>
-            <GlassButton size="sm" onClick={handleExportFile} disabled={exportBusy} title="导出为 JSON 文件">
-              <Icon name="download" size={13} />
-              {exportBusy ? "导出中…" : "导出文件"}
-            </GlassButton>
-            <GlassButton size="sm" onClick={handlePasteImport} disabled={importBusy} title="从剪贴板导入配置">
-              <Icon name="import" size={13} />
-              粘贴导入
-            </GlassButton>
-            <GlassButton
-              size="sm"
-              onClick={() => submitImport("file")}
-              disabled={importBusy}
-              title="从 JSON 文件导入配置"
-            >
-              <Icon name="folder" size={13} />
-              文件导入
-            </GlassButton>
-          </div>
-        </div>
-
-        {/* 直连条：输入地址回车即调起 Steam */}
-        <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
-          <div className="relative flex-1">
-            <Icon
-              name="server"
-              size={13}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
-            />
-            <input
-              className="field pl-8"
-              placeholder="输入服务器地址并回车，如 1.2.3.4:27015"
-              value={address}
-              onChange={(e) => setAddress(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleDirectConnect();
+                if (e.key === "Escape") setSearch("");
               }}
             />
           </div>
-          <GlassButton variant="primary" onClick={handleDirectConnect}>
-            直接连接
-          </GlassButton>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/* 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动 */}
+            {visibleIds.length > 0 && (
+              <GlassButton size="sm" className="min-w-[70px]" onClick={toggleSelectAll}>
+                {selected.size > 0 ? "取消选中" : "全选"}
+              </GlassButton>
+            )}
+            <GlassButton size="sm" onClick={() => setConnectOpen(true)}>
+              <Icon name="power" size={13} />
+              服务器直连
+            </GlassButton>
+            <GlassButton
+              variant="primary"
+              size="sm"
+              onClick={() => setEditing({ name: "", address: "" })}
+            >
+              <Icon name="plus" size={13} />
+              添加服务器
+            </GlassButton>
+          </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        {/* 导入方式下拉：粘贴剪贴板内容或选择 JSON 文件 */}
+        {importMenu && (
+          <ContextMenu
+            x={importMenu.x}
+            y={importMenu.y}
+            entries={[
+              { id: "paste", label: "粘贴导入", icon: "import" },
+              { id: "file", label: "文件导入", icon: "folder" },
+            ]}
+            onSelect={(id) => {
+              setImportMenu(null);
+              if (id === "paste") void handlePasteImport();
+              else if (id === "file") void submitImport("file");
+            }}
+            onClose={() => setImportMenu(null)}
+          />
+        )}
+
+        {/* 直连已改为弹窗：页面只保留「服务器直连」入口按钮 */}
+        <div ref={listRef} className="relative min-h-0 flex-1 overflow-auto p-3">
+          {marquee && <div className="marquee-box" style={marquee} />}
           {servers.length === 0 && (
             <EmptyState
               icon="server"
@@ -394,7 +662,12 @@ export function ServerPanel({ onNotify }: Props) {
             {visibleServers.map((server) => (
               <div
                 key={server.id}
-                className="flex items-center gap-4 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3 transition-colors hover:bg-[var(--card-bg)]"
+                data-row-key={server.id}
+                onContextMenu={(event) => handleRowContextMenu(event, server)}
+                className={cx(
+                  "card-row group flex items-center gap-4 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3 transition-colors hover:bg-[var(--card-bg)]",
+                  selected.has(server.id) && "is-selected",
+                )}
               >
                 <span className="tile h-9 w-9 text-[var(--accent)]">
                   <Icon name="server" size={16} />
@@ -464,6 +737,96 @@ export function ServerPanel({ onNotify }: Props) {
           )}
         </div>
       </Panel>
+
+      {/* 卡片右键菜单：单条与批量共用 Mod 库那套毛玻璃浮层 */}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          entries={contextMenu.server ? singleMenuEntries() : batchMenuEntries()}
+          onSelect={handleContextMenuSelect}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* 批量编辑：弹窗内实时预览，提交时逐条保存 */}
+      {batchEditOpen && (
+        <BatchEditServerDialog
+          servers={batchTargets}
+          busy={batchBusy}
+          onClose={() => {
+            if (batchBusy) return;
+            setBatchEditOpen(false);
+            setBatchTargets([]);
+          }}
+          onSubmit={(updates) => void submitBatchEdit(updates)}
+        />
+      )}
+
+      {/* 批量删除确认：逐个移除收藏，失败逐条提示 */}
+      {batchDeleteOpen && (
+        <ConfirmDialog
+          title="删除所选服务器"
+          message={`确定从收藏中移除选中的 ${batchTargets.length} 台服务器？`}
+          details={[
+            "只删除本地收藏记录，不会影响服务器本身",
+            "逐个删除，遇到异常会跳过并在完成后提示",
+          ]}
+          confirmText="删除"
+          tone="danger"
+          icon="trash"
+          busy={batchBusy}
+          onCancel={() => {
+            if (batchBusy) return;
+            setBatchDeleteOpen(false);
+            setBatchTargets([]);
+          }}
+          onConfirm={() => void confirmBatchDelete()}
+        />
+      )}
+
+      {/* 服务器直连弹窗：输入地址回车或点按钮即调起 Steam */}
+      {connectOpen && (
+        <Modal
+          title="服务器直连"
+          subtitle="输入地址后会调起 Steam 连接该服务器，不写入收藏"
+          size="sm"
+          onClose={() => setConnectOpen(false)}
+          footer={
+            <>
+              <GlassButton size="sm" variant="ghost" onClick={() => setConnectOpen(false)}>
+                取消
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="primary"
+                onClick={handleDirectConnect}
+                disabled={address.trim() === ""}
+              >
+                <Icon name="power" size={13} />
+                直接连接
+              </GlassButton>
+            </>
+          }
+        >
+          <ModalField
+            label="服务器地址"
+            hint="支持域名、IPv4、IPv6 与 steam:// 链接；省略端口默认 27015"
+          >
+            <input
+              className="field font-mono"
+              placeholder="如 1.2.3.4:27015"
+              value={address}
+              autoFocus
+              spellCheck={false}
+              onChange={(e) => setAddress(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleDirectConnect();
+              }}
+            />
+          </ModalField>
+        </Modal>
+      )}
 
       {editing && (
         <Modal
