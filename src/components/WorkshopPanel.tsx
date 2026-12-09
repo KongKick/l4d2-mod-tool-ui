@@ -4,6 +4,7 @@ import {
   downloadWorkshopItems,
   getDownloadTasks,
   getWorkshopDetail,
+  listMods,
   listWorkshop,
   parseWorkshop,
   type DownloadTask,
@@ -166,8 +167,10 @@ const DOWNLOAD_UI: Record<DownloadUiState, { label: (progress: number) => string
  *
  * @param state    下载状态
  * @param progress 0-100，仅在 downloading 时使用
- * @param onClick  idle / failed / completed 状态下点击触发下载，回传按钮位置供飞入动效使用
+ * @param onClick  idle / failed 状态下点击触发下载，回传按钮位置供飞入动效使用
  * @param block    是否整宽（详情页主按钮）
+ * @param flash    是否播放完成闪动：只应在本次下载刚完成时短暂为 true，
+ *                 进入页面时已是 completed 不该再闪
  */
 function DownloadAction({
   state,
@@ -175,14 +178,18 @@ function DownloadAction({
   onClick,
   block = false,
   disabled = false,
+  flash = false,
 }: {
   state: DownloadUiState;
   progress: number;
   onClick: (origin: DOMRect) => void;
   block?: boolean;
   disabled?: boolean;
+  flash?: boolean;
 }) {
   const busy = state === "queued" || state === "pending" || state === "downloading";
+  // 已下载是终态：按钮锁定，避免重复提交同一个文件
+  const locked = state === "completed";
   const ui = DOWNLOAD_UI[state];
   const spin = state === "queued" || state === "downloading";
   return (
@@ -192,10 +199,11 @@ function DownloadAction({
         "btn download-action",
         block ? "btn-primary w-full" : "btn-glass btn-sm",
         state === "queued" && "download-action--pending",
-        state === "completed" && "download-action--done",
+        flash && state === "completed" && "download-action--done",
+        locked && "download-action--locked",
         block && "py-2",
       )}
-      disabled={disabled || busy}
+      disabled={disabled || busy || locked}
       aria-busy={busy}
       onClick={(e) => onClick(e.currentTarget.getBoundingClientRect())}
     >
@@ -243,8 +251,18 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
   // 任务
   // 任务：下载任务本身归公共下载管理模块，这里只保留「进行中」数量用于提示
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
+  /** 磁盘上已存在的工坊 Mod ID：addons 三处的 <工坊ID>.vpk 都算，含 Steam 订阅与手动放入 */
+  const [diskWorkshopIds, setDiskWorkshopIds] = useState<Set<string>>(new Set());
+  /** 磁盘扫描是否成功：成功时以磁盘为准，失败才退回下载任务记录 */
+  const [diskScanReady, setDiskScanReady] = useState(false);
   /** 刚点下下载、任务还没通过 SSE 回来的工坊 ID：用于立即给出「正在加入队列」反馈 */
   const [queuedIds, setQueuedIds] = useState<string[]>([]);
+  /**
+   * 本次会话中刚下载完成的工坊 ID：只在完成瞬间保留一小段时间，
+   * 用于播放一次完成闪动。进入页面时已是 completed 的文件不会出现在这里。
+   */
+  const [flashIds, setFlashIds] = useState<string[]>([]);
+  const flashTimersRef = useRef<Record<string, number>>({});
   const onDownloadedRef = useRef(onDownloaded);
   onDownloadedRef.current = onDownloaded;
   const onFocusHandledRef = useRef(onFocusHandled);
@@ -252,14 +270,59 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
   const lastFocusRef = useRef<string | null>(null);
   const taskStatusRef = useRef<Record<string, DownloadTaskStatus>>({});
 
-  const applyTask = useCallback((task: DownloadTask) => {
-    const previous = taskStatusRef.current[task.id];
-    taskStatusRef.current[task.id] = task.status;
-    setTasks((list) => upsertTask(list, task));
-    if (previous !== "completed" && task.status === "completed") {
-      onDownloadedRef.current?.();
+  /** 扫描 addons 目录，收集以工坊 ID 命名的 vpk；扫描失败时退回任务记录判定 */
+  const refreshDiskWorkshopIds = useCallback(async () => {
+    try {
+      const mods = await listMods("filename", true);
+      const ids = new Set<string>();
+      for (const mod of mods) {
+        const match = /^(\d{5,20})\.vpk$/i.exec(mod.fileName);
+        if (match) ids.add(match[1]);
+      }
+      setDiskWorkshopIds(ids);
+      setDiskScanReady(true);
+    } catch {
+      setDiskScanReady(false);
     }
   }, []);
+
+  const applyTask = useCallback(
+    (task: DownloadTask) => {
+      const previous = taskStatusRef.current[task.id];
+      taskStatusRef.current[task.id] = task.status;
+      setTasks((list) => upsertTask(list, task));
+      if (previous !== "completed" && task.status === "completed") {
+        onDownloadedRef.current?.();
+        // 落盘完成后重新扫描，让「已下载」立刻以磁盘为准
+        void refreshDiskWorkshopIds();
+        // 完成闪动只闪一次：800ms 后清除，避免下次进入详情页重播
+        const id = task.sourceId;
+        if (id) {
+          setFlashIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+          window.clearTimeout(flashTimersRef.current[id]);
+          flashTimersRef.current[id] = window.setTimeout(() => {
+            setFlashIds((prev) => prev.filter((item) => item !== id));
+            delete flashTimersRef.current[id];
+          }, 800);
+        }
+      }
+    },
+    [refreshDiskWorkshopIds],
+  );
+
+  // 进入工坊页时扫描一次：页面每次切换都会重新挂载，能反映外部新增/删除的文件
+  useEffect(() => {
+    void refreshDiskWorkshopIds();
+  }, [refreshDiskWorkshopIds]);
+
+  // 卸载时清掉完成闪动的定时器，避免对已卸载组件 setState
+  useEffect(
+    () => () => {
+      for (const timer of Object.values(flashTimersRef.current)) window.clearTimeout(timer);
+      flashTimersRef.current = {};
+    },
+    [],
+  );
 
   useEffect(() => {
     let disposed = false;
@@ -420,9 +483,15 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
    * @param origin  触发按钮的位置，用于播放「飞入下载管理」动效；缺省时取屏幕中上方
    */
   async function startDownload(items: WorkshopItem[], origin?: DOMRect) {
-    const downloadable = items.filter((item) => item.downloadable && item.fileUrl);
+    // 已下载的文件不再重复提交，避免同一工坊 ID 出现多份任务
+    const downloadable = items.filter(
+      (item) =>
+        item.downloadable &&
+        item.fileUrl &&
+        downloadStateOf(item.publishedFileId).state !== "completed",
+    );
     if (downloadable.length === 0) {
-      onNotify("没有可下载的文件");
+      onNotify(items.length > 0 ? "所选文件均已下载，无需重复下载" : "没有可下载的文件");
       return;
     }
     // 先抛小球：不等后端返回，点击即有反馈
@@ -454,7 +523,12 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
   }, [queuedIds, taskBySource]);
 
   /**
-   * 按钮上的下载状态：优先级 下载中 > 排队中 > 已完成 > 失败。
+   * 按钮上的下载状态，按优先级判断：
+   * 下载中 > 排队中 > 磁盘已存在/任务已完成 > 失败。
+   *
+   * <p>「已下载」以 addons 下是否存在 &lt;工坊ID&gt;.vpk 为准：
+   * Steam 订阅、手动放入、以及删掉文件后重新下载都能正确反映；
+   * 只有磁盘扫描不可用时才退回下载任务记录里的 completed 状态。
    *
    * @param id 工坊物品 ID
    * @returns 用于渲染的动画状态与进度
@@ -467,10 +541,17 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
     if (task) {
       if (task.status === "downloading") return { state: "downloading", progress: task.progress };
       if (task.status === "pending") return { state: "pending", progress: 0 };
-      if (task.status === "failed") return { state: "failed", progress: 0 };
-      if (task.status === "completed") return { state: "completed", progress: 100 };
     }
     if (queuedIds.includes(id)) return { state: "queued", progress: 0 };
+    // 扫描成功时以磁盘为准：文件在就是已下载，文件被删或改名后回到「下载」
+    if (diskScanReady) {
+      if (diskWorkshopIds.has(id)) return { state: "completed", progress: 100 };
+      if (task?.status === "failed") return { state: "failed", progress: 0 };
+      return { state: "idle", progress: 0 };
+    }
+    // 扫描不可用（未配置 addons / 后端未就绪）：退回任务记录
+    if (task?.status === "completed" && !task.fileDeleted) return { state: "completed", progress: 100 };
+    if (task?.status === "failed") return { state: "failed", progress: 0 };
     return { state: "idle", progress: 0 };
   }
 
@@ -521,9 +602,12 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
               const active = states.filter(
                 (s) => s.state === "downloading" || s.state === "pending" || s.state === "queued",
               );
+              const done = states.filter((s) => s.state === "completed").length;
               const groupState: DownloadUiState =
                 active.length === 0
-                  ? "idle"
+                  ? states.length > 0 && done === states.length
+                    ? "completed"
+                    : "idle"
                   : active.some((s) => s.state === "downloading")
                     ? "downloading"
                     : active.some((s) => s.state === "pending")
@@ -541,17 +625,25 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                   onClick={(e) => startDownload(group.items, e.currentTarget.getBoundingClientRect())}
                 >
                   <Icon
-                    name={groupState === "idle" ? "download" : "refresh"}
+                    name={
+                      groupState === "idle"
+                        ? "download"
+                        : groupState === "completed"
+                          ? "check"
+                          : "refresh"
+                    }
                     size={13}
                     className={groupState === "downloading" || groupState === "queued" ? "animate-spin" : undefined}
                   />
                   {groupState === "idle"
                     ? "全部下载"
-                    : groupState === "downloading"
-                      ? `下载中 ${avg}%`
-                      : groupState === "pending"
-                        ? "排队中"
-                        : "正在加入…"}
+                    : groupState === "completed"
+                      ? "已下载"
+                      : groupState === "downloading"
+                        ? `下载中 ${avg}%`
+                        : groupState === "pending"
+                          ? "排队中"
+                          : "正在加入…"}
                 </GlassButton>
               );
             })()}
@@ -582,7 +674,8 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                   <DownloadAction
                     state={s.state}
                     progress={s.progress}
-                    disabled={s.state !== "idle" && s.state !== "failed" && s.state !== "completed"}
+                    flash={flashIds.includes(item.publishedFileId)}
+                    disabled={s.state !== "idle" && s.state !== "failed"}
                     onClick={(origin) => startDownload([item], origin)}
                   />
                 );
@@ -773,6 +866,7 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                         block
                         state={groupState}
                         progress={avg}
+                        flash={detail.items.some((item) => flashIds.includes(item.publishedFileId))}
                         onClick={(origin) => startDownload(detail.items, origin)}
                       />
                     );
@@ -817,7 +911,8 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                           <DownloadAction
                             state={s.state}
                             progress={s.progress}
-                            disabled={s.state !== "idle" && s.state !== "failed" && s.state !== "completed"}
+                            flash={flashIds.includes(item.publishedFileId)}
+                            disabled={s.state !== "idle" && s.state !== "failed"}
                             onClick={(origin) => startDownload([item], origin)}
                           />
                         );

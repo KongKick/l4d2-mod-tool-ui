@@ -10,36 +10,36 @@ import {
   APP_VERSION,
   ISSUES_URL,
   LICENSE_URL,
-  RELEASES_URL,
   REPO_BACKEND,
   REPO_UI,
 } from "../lib/appMeta";
 import { checkForUpdate, useUpdateNotice } from "../lib/updateCheck";
 import { openExternal } from "../lib/openExternal";
 import { cx } from "../lib/cx";
+import type { NewerUpdate } from "./Sidebar";
 
 interface Props {
   onNotify: (msg: string) => void;
+  /** 发现新版本：交给外层弹出更新弹窗（应用内下载 + 安装） */
+  onUpdateFound: (result: NewerUpdate) => void;
 }
 
-export function AboutPanel({ onNotify }: Props) {
+export function AboutPanel({ onNotify, onUpdateFound }: Props) {
   const [checking, setChecking] = useState(false);
   const hasUpdate = useUpdateNotice(APP_VERSION);
 
-  /** 检查更新；失败时直接打开 Releases 页面兜底 */
+  /** 检查更新：有新版本时打开更新弹窗，全程不打开浏览器 */
   async function checkUpdate() {
     setChecking(true);
     try {
       const result = await checkForUpdate(APP_VERSION);
       if (result.status === "newer") {
-        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}），已为你打开下载页`);
-        void openExternal(result.url);
+        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}）`);
+        onUpdateFound(result);
       } else if (result.status === "latest") {
         onNotify(`已是最新版本（${result.current}）`);
       } else {
-        // 网络受限或仓库暂时不可达时，直接打开 Releases 让用户自己看
-        onNotify("检查更新失败，已为你打开 Releases 页面");
-        void openExternal(RELEASES_URL);
+        onNotify("检查更新失败：" + result.message);
       }
     } finally {
       setChecking(false);
@@ -156,7 +156,7 @@ export function AboutPanel({ onNotify }: Props) {
                 {checking ? "检查中…" : "检查更新"}
               </GlassButton>
               <p className="text-[10.5px] leading-relaxed text-faint">
-                更新通过 GitHub Releases 获取，仅比对版本号，不会自动下载或安装。
+                更新通过 GitHub Releases 获取，发现新版本后可在软件内直接下载并安装，无需打开浏览器。
               </p>
             </section>
           </div>

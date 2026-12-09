@@ -33,6 +33,7 @@ import {
   Segmented,
 } from "./ui";
 import { cx } from "../lib/cx";
+import { writeClipboardText } from "../lib/clipboard";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { useUiPrefs } from "../lib/uiPrefs";
 import { matchText, type SearchField } from "../lib/textSearch";
@@ -252,25 +253,67 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
     setContextMenu({ x: event.clientX, y: event.clientY, item: multi ? null : item });
   }
 
+  /** 复制条目名称或文件名；名称缺失时退回原始文件名 */
+  async function copyRecycleField(item: RecycleItem, field: "title" | "originalName") {
+    const text = field === "title" ? item.title || item.originalName : item.originalName;
+    try {
+      await writeClipboardText(text);
+      onNotify(field === "title" ? `已复制名称：${text}` : `已复制文件名：${text}`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   /** 单条右键菜单：与行内按钮保持一致的动作集合 */
   function singleMenuEntries(item: RecycleItem): ContextMenuEntry[] {
     return [
       { id: "detail", label: "详情", icon: "info" },
+      { id: "copyTitle", label: "复制名称", icon: "copy" },
+      { id: "copyFileName", label: "复制文件名", icon: "copy" },
+      "divider",
       {
         id: "restore",
         label: "恢复",
         icon: "refresh",
         disabled: busy || item.corrupt,
       },
-      "divider",
       { id: "purge", label: "彻底删除", icon: "trash", tone: "danger", disabled: busy },
     ];
   }
 
   /** 批量右键菜单：损坏条目无法恢复，因此恢复数按可恢复条目统计 */
+  /** 批量复制选中条目的名称或文件名：按列表顺序换行拼接 */
+  async function copySelectedRecycleItems(field: "title" | "originalName") {
+    if (selectedItems.length === 0) {
+      onNotify("请先选中条目");
+      return;
+    }
+    const values = selectedItems.map((item) =>
+      field === "title" ? item.title || item.originalName : item.originalName,
+    );
+    try {
+      await writeClipboardText(values.join("\n"));
+      onNotify(
+        field === "title"
+          ? `已复制 ${values.length} 个名称`
+          : `已复制 ${values.length} 个文件名`,
+      );
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   function batchMenuEntries(): ContextMenuEntry[] {
     const restorable = selectedItems.filter((item) => !item.corrupt);
     const entries: ContextMenuEntry[] = [
+      { id: "copySelectedTitles", label: `复制选中名称（${selectedItems.length}）`, icon: "copy", disabled: busy },
+      {
+        id: "copySelectedFileNames",
+        label: `复制选中文件名（${selectedItems.length}）`,
+        icon: "copy",
+        disabled: busy,
+      },
+      "divider",
       {
         id: "batchRestore",
         label: `恢复选中（${restorable.length}）`,
@@ -295,10 +338,18 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
     setContextMenu(null);
     if (id === "detail" && target) {
       setDetailId(target.id);
+    } else if (id === "copyTitle" && target) {
+      void copyRecycleField(target, "title");
+    } else if (id === "copyFileName" && target) {
+      void copyRecycleField(target, "originalName");
     } else if (id === "restore" && target) {
       void startRestore([target.id]);
     } else if (id === "purge" && target) {
       setPurgeTargets([target.id]);
+    } else if (id === "copySelectedTitles") {
+      void copySelectedRecycleItems("title");
+    } else if (id === "copySelectedFileNames") {
+      void copySelectedRecycleItems("originalName");
     } else if (id === "batchRestore") {
       const restorable = selectedItems.filter((item) => !item.corrupt);
       if (restorable.length === 0) return;

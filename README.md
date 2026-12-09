@@ -94,6 +94,10 @@ pnpm tauri build    # 打包成安装程序
 
 本项目参考了开源项目 [LytVPK](https://github.com/LaoYutang/lytvpk) 的功能设计与交互思路（GPL-3.0），界面与实现均为独立开发。
 
+## 更新
+
+启动后自动检查 GitHub 最新 Release，侧栏版本号或检查按钮出现红点即表示有新版本。发现新版本会弹出更新窗：安装包由本地后端下载到数据目录，完成后点击「立即安装并重启」，由 Tauri 侧退出应用、运行安装程序并在安装结束后重新打开，全程不跳转浏览器。
+
 ## 许可证
 
 [GNU General Public License v3.0](LICENSE)

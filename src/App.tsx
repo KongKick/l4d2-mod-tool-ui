@@ -16,7 +16,8 @@ import { AboutPanel } from "./components/AboutPanel";
 import { ThemePanel } from "./components/ThemePanel";
 import { Toast, type ToastPayload } from "./components/Toast";
 import { BackgroundLayer } from "./components/BackgroundLayer";
-import { Sidebar, TopbarMeta, TopNav, type SidebarSection } from "./components/Sidebar";
+import { Sidebar, TopbarMeta, TopNav, type SidebarSection, type NewerUpdate } from "./components/Sidebar";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { TitleBar, ResizeHandles } from "./components/TitleBar";
 import { Icon, type IconName } from "./components/Icon";
 import { useUiPrefs } from "./lib/uiPrefs";
@@ -85,6 +86,8 @@ function App() {
   const [view, setView] = useState<View>("mods");
   // 从 Mod 列表跳转工坊时携带的工坊 ID；工坊面板消费后清空
   const [workshopFocus, setWorkshopFocus] = useState<string | null>(null);
+  // 发现的新版本：非空时展示更新弹窗（应用内下载 + 安装）
+  const [pendingUpdate, setPendingUpdate] = useState<NewerUpdate | null>(null);
   const [dragging, setDragging] = useState(false);
   // 自增触发 ModList 重新拉取列表（导入/其他操作完成后用）
   const [refreshKey, setRefreshKey] = useState(0);
@@ -158,6 +161,8 @@ function App() {
       if (cancelled) return;
       if (result.status === "newer") {
         notify(`发现新版本 ${result.latest}（当前 ${result.current}）`);
+        // 启动检查到新版本时直接弹更新窗，用户可一键下载安装
+        setPendingUpdate(result);
       }
     });
     return () => {
@@ -332,7 +337,7 @@ function App() {
     return (
       <div className="min-h-0 flex-1">
         {showAboutPage ? (
-          <AboutPanel onNotify={notify} />
+          <AboutPanel onNotify={notify} onUpdateFound={setPendingUpdate} />
         ) : showSettingsPage && config ? (
           /* 设置页的标题区要跟着内容一起滚并吸顶，所以传进去由滚动容器渲染 */
           <SettingsCard
@@ -411,6 +416,7 @@ function App() {
               settingsActive={showSettingsPage || showAboutPage}
               backendReady={config !== null}
               onNotify={notify}
+              onUpdateFound={setPendingUpdate}
             />
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
               {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
@@ -430,6 +436,7 @@ function App() {
               settingsActive={showSettingsPage || showAboutPage}
               backendReady={config !== null}
               onNotify={notify}
+              onUpdateFound={setPendingUpdate}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-3.5">
               {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
@@ -441,6 +448,12 @@ function App() {
       </main>
 
       <ThemePanel open={showTheme} onClose={() => setShowTheme(false)} />
+      {/* 更新弹窗：检查到新版本后由侧栏/顶栏/关于页触发，应用内下载并安装 */}
+      <UpdateDialog
+        update={pendingUpdate}
+        onClose={() => setPendingUpdate(null)}
+        onNotify={notify}
+      />
       <Toast toast={toast} onDismiss={dismissToast} />
     </div>
   );

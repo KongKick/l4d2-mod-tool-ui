@@ -31,7 +31,7 @@ export const REPO_BACKEND = "https://github.com/KongKick/l4d2_mod_tool";
 /** 问题反馈地址 */
 export const ISSUES_URL = `${REPO_UI}/issues`;
 
-/** Releases 页面：检查失败时让用户手动查看 */
+/** Releases 页面：该版本没有安装包时作为手动下载入口 */
 export const RELEASES_URL = `${REPO_UI}/releases`;
 
 /** 开源协议正文 */

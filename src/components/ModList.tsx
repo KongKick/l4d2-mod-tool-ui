@@ -708,6 +708,8 @@ export function ModList({
   /** 单个 Mod 的动作分发：行内更多菜单与右键菜单共用 */
   function runModAction(id: string, mod: ModInfo) {
     if (id === "detail") setDetailFile(mod.fileName);
+    else if (id === "copyTitle") void copyModTitle(mod);
+    else if (id === "copyFileName") void copyFileName(mod);
     else if (id === "toggle") void toggle(mod);
     else if (id === "transfer") void transfer(mod);
     else if (id === "workshop") void openWorkshop(mod);
@@ -765,6 +767,27 @@ export function ModList({
     }
   }
 
+  /** 复制 Mod 名称：与列表名称列展示一致，标题缺失时退回文件名 */
+  async function copyModTitle(mod: ModInfo) {
+    const text = (mod.title || mod.fileName).trim();
+    try {
+      await writeClipboardText(text);
+      onNotify(`已复制 Mod 名称：${text}`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /** 复制文件名：带扩展名的完整文件名，便于粘贴到资源管理器或脚本 */
+  async function copyFileName(mod: ModInfo) {
+    try {
+      await writeClipboardText(mod.fileName);
+      onNotify(`已复制文件名：${mod.fileName}`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   /** 右键：选中多行时弹批量菜单；否则弹该行的单条菜单 */
   function handleRowContextMenu(event: ReactMouseEvent<HTMLTableRowElement>, mod: ModInfo) {
     event.preventDefault();
@@ -775,7 +798,12 @@ export function ModList({
 
   /** 单条右键菜单：编辑区按启用状态/文件位置显示对应动作 */
   function singleMenuEntries(mod: ModInfo): ContextMenuEntry[] {
-    const entries: ContextMenuEntry[] = [{ id: "detail", label: "详情", icon: "info" }];
+    const entries: ContextMenuEntry[] = [
+      { id: "detail", label: "详情", icon: "info" },
+      { id: "copyTitle", label: "复制 Mod 名称", icon: "copy" },
+      { id: "copyFileName", label: "复制文件名", icon: "copy" },
+      "divider",
+    ];
     if (mod.location === "workshop") {
       entries.push({ id: "transfer", label: "转移到根目录", icon: "box" });
       entries.push({ id: "workshop", label: "跳转工坊", icon: "external" });
@@ -828,9 +856,18 @@ export function ModList({
    *
    * <p>启用/禁用与「转移至根目录」互斥：选中集含工坊文件时不显示启用/禁用，
    * 含根目录/disabled 文件时不显示转移，避免对整批执行时一半成功一半失败。
+   *
+   * @param includeCopy 是否在顶部附带复制文件名/Mod 名称；仅右键菜单需要，底部操作条不显示
    */
-  function batchMenuEntries(): ContextMenuEntry[] {
-    const entries: ContextMenuEntry[] = [];
+  function batchMenuEntries(includeCopy = false): ContextMenuEntry[] {
+    const entries: ContextMenuEntry[] = includeCopy
+      ? [
+          { id: "copyFileNames", label: "复制选中文件名", icon: "copy", disabled: batchRunning || booting },
+          { id: "copyTitles", label: "复制选中 Mod 名称", icon: "copy", disabled: batchRunning || booting },
+          "divider",
+        ]
+      : [];
+    const actionStart = entries.length;
     if (selectedWorkshop.length === 0) {
       if (selectedToggleable.some((m) => !m.enabled)) {
         entries.push({ id: "enable", label: "启用选中", icon: "check", disabled: batchRunning || booting });
@@ -847,7 +884,7 @@ export function ModList({
         disabled: batchRunning || booting,
       });
     }
-    if (entries.length > 0) entries.push("divider");
+    if (entries.length > actionStart) entries.push("divider");
     if (selectedHasVisible) {
       entries.push({ id: "hide", label: "批量隐藏", icon: "eyeOff", disabled: batchRunning || booting });
     }
@@ -871,6 +908,8 @@ export function ModList({
     setBatchMenu(null);
     if (id === "enable") void runBatch("enable");
     else if (id === "disable") void runBatch("disable");
+    else if (id === "copyFileNames") void copySelectedFileNames();
+    else if (id === "copyTitles") void copySelectedTitles();
     else if (id === "transfer") void transferSelected();
     else if (id === "hide") void batchHidden(true);
     else if (id === "show") void batchHidden(false);
@@ -879,6 +918,36 @@ export function ModList({
     else if (id === "export") setExportOpen(true);
     else if (id === "move") void moveSelected();
     else if (id === "delete") setBatchDeleteOpen(true);
+  }
+
+  /** 复制选中行的文件名：按列表当前顺序换行拼接 */
+  async function copySelectedFileNames() {
+    if (selectedMods.length === 0) {
+      onNotify("请先选中 Mod");
+      return;
+    }
+    const text = selectedMods.map((m) => m.fileName).join("\n");
+    try {
+      await writeClipboardText(text);
+      onNotify(`已复制 ${selectedMods.length} 个文件名`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /** 复制选中行的 Mod 名称：标题缺失时退回文件名，按列表当前顺序换行拼接 */
+  async function copySelectedTitles() {
+    if (selectedMods.length === 0) {
+      onNotify("请先选中 Mod");
+      return;
+    }
+    const text = selectedMods.map((m) => (m.title || m.fileName).trim()).join("\n");
+    try {
+      await writeClipboardText(text);
+      onNotify(`已复制 ${selectedMods.length} 个 Mod 名称`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
   }
 
   /** 分享选中：把工坊 ID 去重后逗号拼接复制，非工坊文件跳过 */
@@ -1777,7 +1846,9 @@ export function ModList({
         <ContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          entries={contextMenu.mod ? singleMenuEntries(contextMenu.mod) : batchMenuEntries()}
+          entries={
+            contextMenu.mod ? singleMenuEntries(contextMenu.mod) : batchMenuEntries(true)
+          }
           onSelect={handleContextMenuSelect}
           onClose={() => setContextMenu(null)}
         />

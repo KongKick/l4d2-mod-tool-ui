@@ -393,20 +393,86 @@ export function ServerPanel({ onNotify }: Props) {
     setContextMenu({ x: event.clientX, y: event.clientY, server: multi ? null : server });
   }
 
+  /** 服务器实时上报的名称（A2S 查询结果）；未查到、离线或与收藏名一致时返回空串 */
+  function liveNameOf(server: SavedServer): string {
+    const status = statuses[server.address];
+    if (!status || status === "loading") return "";
+    if (!status.online || !status.name || status.name === server.name) return "";
+    return status.name;
+  }
+
+  /** 复制单台服务器的名称、IP（含端口）或实时上报名称 */
+  async function copyServerField(server: SavedServer, field: "name" | "address" | "liveName") {
+    const text =
+      field === "name" ? server.name : field === "address" ? server.address : liveNameOf(server);
+    if (!text) {
+      onNotify("该服务器暂未上报名称");
+      return;
+    }
+    const label = field === "name" ? "名称" : field === "address" ? "IP" : "实际名称";
+    try {
+      await writeClipboardText(text);
+      onNotify(`已复制${label}：${text}`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   /** 单条右键菜单 */
   function singleMenuEntries(): ContextMenuEntry[] {
+    const target = contextMenu?.server ?? null;
+    const liveName = target ? liveNameOf(target) : "";
     return [
       { id: "join", label: "加入服务器", icon: "power" },
       { id: "edit", label: "编辑", icon: "edit" },
+      { id: "copyName", label: "复制名称", icon: "copy" },
+      { id: "copyAddress", label: "复制 IP", icon: "copy" },
+      // 行内灰色文字是服务器实时上报的名称，与收藏名不同才出现
+      ...(liveName
+        ? [{ id: "copyLiveName", label: "复制实际名称", icon: "copy" as const }]
+        : []),
       "divider",
       { id: "delete", label: "删除收藏", icon: "trash", tone: "danger" },
     ];
+  }
+
+  /** 批量复制选中服务器的某一字段：按列表顺序换行拼接；实际名称只取已上报的条目 */
+  async function copySelectedField(field: "name" | "address" | "liveName") {
+    if (selectedServers.length === 0) {
+      onNotify("请先选中服务器");
+      return;
+    }
+    const all = selectedServers.map((server) =>
+      field === "name" ? server.name : field === "address" ? server.address : liveNameOf(server),
+    );
+    // 只有实际名称允许缺省：未查询到或离线时跳过，其余字段原样复制
+    const values = field === "liveName" ? all.filter((text) => text !== "") : all;
+    const label = field === "name" ? "名称" : field === "address" ? "IP" : "实际名称";
+    if (values.length === 0) {
+      onNotify("选中的服务器都没有上报实际名称");
+      return;
+    }
+    try {
+      await writeClipboardText(values.join("\n"));
+      const skipped = all.length - values.length;
+      onNotify(
+        skipped > 0
+          ? `已复制 ${values.length} 个${label}，跳过 ${skipped} 个未上报名称的服务器`
+          : `已复制 ${values.length} 个${label}`,
+      );
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
   }
 
   /** 批量右键菜单：只列出对当前选中集有意义的动作 */
   function batchMenuEntries(): ContextMenuEntry[] {
     return [
       { id: "batchEdit", label: `批量编辑（${selected.size}）`, icon: "edit", disabled: batchBusy },
+      "divider",
+      { id: "copySelectedNames", label: `复制选中名称（${selected.size}）`, icon: "copy" },
+      { id: "copySelectedAddresses", label: `复制选中 IP（${selected.size}）`, icon: "copy" },
+      { id: "copySelectedLiveNames", label: `复制选中实际名称（${selected.size}）`, icon: "copy" },
       "divider",
       { id: "copySelected", label: `复制选中配置（${selected.size}）`, icon: "share" },
       { id: "exportSelected", label: `导出选中配置（${selected.size}）`, icon: "download", disabled: exportBusy },
@@ -422,12 +488,24 @@ export function ServerPanel({ onNotify }: Props) {
       if (target) void connect(target.name, target.address);
     } else if (id === "edit") {
       if (target) setEditing({ ...target });
+    } else if (id === "copyName") {
+      if (target) void copyServerField(target, "name");
+    } else if (id === "copyAddress") {
+      if (target) void copyServerField(target, "address");
+    } else if (id === "copyLiveName") {
+      if (target) void copyServerField(target, "liveName");
     } else if (id === "delete") {
       if (target) handleDelete(target);
     } else if (id === "batchEdit") {
       if (selectedServers.length === 0) return;
       setBatchTargets(selectedServers);
       setBatchEditOpen(true);
+    } else if (id === "copySelectedNames") {
+      void copySelectedField("name");
+    } else if (id === "copySelectedAddresses") {
+      void copySelectedField("address");
+    } else if (id === "copySelectedLiveNames") {
+      void copySelectedField("liveName");
     } else if (id === "copySelected") {
       if (selectedServers.length === 0) return;
       void handleCopyConfig(selectedServers);
@@ -602,11 +680,22 @@ export function ServerPanel({ onNotify }: Props) {
             />
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {/* 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动 */}
+            {/* 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动；
+                已选中时用主题色高亮，避免和旁边的按钮抢视觉时被忽略 */}
             {visibleIds.length > 0 && (
-              <GlassButton size="sm" className="min-w-[70px]" onClick={toggleSelectAll}>
+              <button
+                type="button"
+                className={cx(
+                  "flex h-[30px] w-[70px] shrink-0 items-center justify-center rounded-[9px] border text-[12px] font-semibold transition-colors",
+                  selected.size > 0
+                    ? "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[color-mix(in_srgb,var(--accent)_80%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
+                    : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
+                )}
+                onClick={toggleSelectAll}
+                title={selected.size > 0 ? "取消全部选中" : "全选当前筛选结果"}
+              >
                 {selected.size > 0 ? "取消选中" : "全选"}
-              </GlassButton>
+              </button>
             )}
             <GlassButton size="sm" onClick={() => setConnectOpen(true)}>
               <Icon name="power" size={13} />
@@ -675,13 +764,9 @@ export function ServerPanel({ onNotify }: Props) {
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-[12.5px] font-semibold text-ink">{server.name}</span>
-                    {(() => {
-                      const status = statuses[server.address];
-                      const online = status && status !== "loading" ? status : null;
-                      return online?.online && online.name && online.name !== server.name ? (
-                        <span className="truncate text-[11px] text-faint">{online.name}</span>
-                      ) : null;
-                    })()}
+                    {liveNameOf(server) && (
+                      <span className="truncate text-[11px] text-faint">{liveNameOf(server)}</span>
+                    )}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[11px] text-dim">{server.address}</span>

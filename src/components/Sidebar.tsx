@@ -3,9 +3,11 @@ import { useCallback, useState } from "react";
 import { BrandMark } from "./BrandMark";
 import { Icon, type IconName } from "./Icon";
 import { cx } from "../lib/cx";
-import { APP_VERSION, RELEASES_URL } from "../lib/appMeta";
-import { checkForUpdate, useUpdateNotice } from "../lib/updateCheck";
-import { openExternal } from "../lib/openExternal";
+import { APP_VERSION } from "../lib/appMeta";
+import { checkForUpdate, useUpdateNotice, type UpdateCheckResult } from "../lib/updateCheck";
+
+/** 有新版本的检查结果：侧栏与关于页共用，用于打开更新弹窗 */
+export type NewerUpdate = Extract<UpdateCheckResult, { status: "newer" }>;
 
 /** 侧栏导航项定义 */
 export interface SidebarItem {
@@ -40,6 +42,8 @@ interface Props {
   backendReady: boolean;
   /** 统一提示入口：版本号旁的检查更新需要反馈结果 */
   onNotify: (msg: string) => void;
+  /** 发现新版本：交给外层弹出更新弹窗（应用内下载 + 安装） */
+  onUpdateFound: (result: NewerUpdate) => void;
 }
 
 /**
@@ -58,29 +62,29 @@ export function Sidebar({
   settingsActive,
   backendReady,
   onNotify,
+  onUpdateFound,
 }: Props) {
   const [checking, setChecking] = useState(false);
   const hasUpdate = useUpdateNotice(APP_VERSION);
 
-  /** 版本号旁的刷新：静默检查，只通过 toast 反馈结果 */
+  /** 版本号旁的刷新：静默检查，有新版本时交给外层弹更新窗 */
   const handleCheckUpdate = useCallback(async () => {
     if (checking) return;
     setChecking(true);
     try {
       const result = await checkForUpdate(APP_VERSION);
       if (result.status === "newer") {
-        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}），已为你打开下载页`);
-        void openExternal(result.url);
+        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}）`);
+        onUpdateFound(result);
       } else if (result.status === "latest") {
         onNotify(`已是最新版本（${result.current}）`);
       } else {
-        onNotify("检查更新失败，已为你打开 Releases 页面");
-        void openExternal(RELEASES_URL);
+        onNotify("检查更新失败：" + result.message);
       }
     } finally {
       setChecking(false);
     }
-  }, [checking, onNotify]);
+  }, [checking, onNotify, onUpdateFound]);
   return (
     <aside className="glass-panel sidebar-edge relative flex h-full w-[218px] shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]">
       {/* 品牌区 */}
@@ -258,6 +262,7 @@ export function TopNav({
   settingsActive,
   backendReady,
   onNotify,
+  onUpdateFound,
 }: Props) {
   const [checking, setChecking] = useState(false);
   // 顶栏布局不显示版本号，红点改标在刷新按钮右上角
@@ -270,18 +275,17 @@ export function TopNav({
     try {
       const result = await checkForUpdate(APP_VERSION);
       if (result.status === "newer") {
-        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}），已为你打开下载页`);
-        void openExternal(result.url);
+        onNotify(`发现新版本 ${result.latest}（当前 ${result.current}）`);
+        onUpdateFound(result);
       } else if (result.status === "latest") {
         onNotify(`已是最新版本（${result.current}）`);
       } else {
-        onNotify("检查更新失败，已为你打开 Releases 页面");
-        void openExternal(RELEASES_URL);
+        onNotify("检查更新失败：" + result.message);
       }
     } finally {
       setChecking(false);
     }
-  }, [checking, onNotify]);
+  }, [checking, onNotify, onUpdateFound]);
   // 横向空间有限，分组标题不渲染，仅把两组合并成一排；分组之间用细竖线隔开
   return (
     <header className="glass-panel flex h-[52px] shrink-0 items-center gap-2 rounded-[var(--radius-lg)] px-3">

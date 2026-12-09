@@ -29,6 +29,7 @@ import { cx } from "../lib/cx";
 import { useUiPrefs } from "../lib/uiPrefs";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { matchText, type SearchField } from "../lib/textSearch";
+import { writeClipboardText } from "../lib/clipboard";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { DownloadDetailDialog } from "./DownloadDetailDialog";
 
@@ -303,15 +304,35 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
     setContextMenu({ x: event.clientX, y: event.clientY, task: multi ? null : task });
   }
 
+  /** 复制任务对应的字段：Mod 名称取标题，文件名取带扩展名的 filename */
+  async function copyTaskField(task: DownloadTask, field: "title" | "filename") {
+    const text = field === "title" ? task.title || task.filename : task.filename;
+    try {
+      await writeClipboardText(text);
+      onNotify(field === "title" ? `已复制 Mod 名称：${text}` : `已复制文件名：${text}`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   /** 单条右键菜单：动作按任务状态区分，与行内按钮保持一致的语义 */
   function singleMenuEntries(task: DownloadTask): ContextMenuEntry[] {
+    const copyEntries: ContextMenuEntry[] = [
+      { id: "copyTitle", label: "复制 Mod 名称", icon: "copy" },
+      { id: "copyFileName", label: "复制文件名", icon: "copy" },
+      "divider",
+    ];
     if (isActive(task.status)) {
       return [
         { id: "detail", label: "详情", icon: "info" },
+        ...copyEntries,
         { id: "cancel", label: "取消下载", icon: "close", tone: "danger" },
       ];
     }
-    const entries: ContextMenuEntry[] = [{ id: "detail", label: "详情", icon: "info" }];
+    const entries: ContextMenuEntry[] = [
+      { id: "detail", label: "详情", icon: "info" },
+      ...copyEntries,
+    ];
     if (task.status === "failed" || task.status === "cancelled") {
       entries.push({ id: "retry", label: "重试下载", icon: "refresh", disabled: retryingId === task.id });
     }
@@ -323,9 +344,34 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
   }
 
   /** 批量右键菜单：活动任务可批量取消，已结束任务可批量重试 / 删除文件 / 移除记录 */
+  /** 批量复制选中任务的某一字段：按列表顺序换行拼接，标题缺失时退回文件名 */
+  async function copySelectedTasks(field: "title" | "filename") {
+    if (selectedTasks.length === 0) {
+      onNotify("请先选中任务");
+      return;
+    }
+    const values = selectedTasks.map((task) =>
+      field === "title" ? task.title || task.filename : task.filename,
+    );
+    try {
+      await writeClipboardText(values.join("\n"));
+      onNotify(
+        field === "title"
+          ? `已复制 ${values.length} 个 Mod 名称`
+          : `已复制 ${values.length} 个文件名`,
+      );
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   function batchMenuEntries(): ContextMenuEntry[] {
-    const entries: ContextMenuEntry[] = [];
+    const entries: ContextMenuEntry[] = [
+      { id: "copySelectedTitles", label: `复制选中 Mod 名称（${selected.size}）`, icon: "copy", disabled: batchBusy },
+      { id: "copySelectedFileNames", label: `复制选中文件名（${selected.size}）`, icon: "copy", disabled: batchBusy },
+    ];
     if (selectedActive.length > 0) {
+      entries.push("divider");
       entries.push({
         id: "batchCancel",
         label: `批量取消（${selectedActive.length}）`,
@@ -341,7 +387,7 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
     const deletable = selectedFinished.filter(
       (task) => task.status === "completed" && !task.fileDeleted,
     );
-    if (entries.length > 0 && selectedFinished.length > 0) entries.push("divider");
+    if (selectedFinished.length > 0) entries.push("divider");
     if (retryable.length > 0) {
       entries.push({
         id: "batchRetry",
@@ -376,6 +422,10 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
     setContextMenu(null);
     if (id === "detail" && target) {
       setDetailId(target.id);
+    } else if (id === "copyTitle" && target) {
+      void copyTaskField(target, "title");
+    } else if (id === "copyFileName" && target) {
+      void copyTaskField(target, "filename");
     } else if (id === "cancel" && target) {
       void handleCancel(target);
     } else if (id === "retry" && target) {
@@ -384,6 +434,10 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
       openDelete(target);
     } else if (id === "removeRecord" && target) {
       setRemoving(target);
+    } else if (id === "copySelectedTitles") {
+      void copySelectedTasks("title");
+    } else if (id === "copySelectedFileNames") {
+      void copySelectedTasks("filename");
     } else if (id === "batchCancel") {
       void runBatchCancel();
     } else if (id === "batchRetry") {
@@ -643,16 +697,24 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
             </button>
           )}
         </div>
-        {/* 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动 */}
+        {/* 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动；
+            已选中时用主题色高亮，避免和旁边的筛选组抢视觉时被忽略 */}
         {visibleIds.length > 0 && (
-          <GlassButton
-            size="sm"
-            className="min-w-[70px] shrink-0"
+          <button
+            type="button"
+            className={cx(
+              "flex h-[30px] w-[70px] shrink-0 items-center justify-center rounded-[9px] border text-[12px] font-semibold transition-colors",
+              "disabled:cursor-not-allowed disabled:opacity-40",
+              selected.size > 0
+                ? "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[color-mix(in_srgb,var(--accent)_80%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
+                : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
+            )}
             onClick={toggleSelectAll}
             disabled={batchBusy}
+            title={selected.size > 0 ? "取消全部选中" : "全选当前筛选结果"}
           >
             {selected.size > 0 ? "取消选中" : "全选"}
-          </GlassButton>
+          </button>
         )}
         <div className="flex shrink-0 items-center gap-0.5 rounded-[9px] border border-line bg-[var(--card-bg-soft)] p-0.5">
           {FILTERS.map((item) => (

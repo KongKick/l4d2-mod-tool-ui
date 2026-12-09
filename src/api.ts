@@ -1142,6 +1142,16 @@ export interface UpdateCheckResult {
   state: UpdateCheckState;
   latestVersion: string | null;
   releaseUrl: string | null;
+  /** 安装包文件名；Release 未上传安装包时为 null */
+  assetName: string | null;
+  /** 安装包下载直链；Release 未上传安装包时为 null */
+  assetUrl: string | null;
+  /** 安装包字节数；未知时为 null */
+  assetSize: number | null;
+  /** Release 说明正文（Markdown 原文）；为空时为 null */
+  notes: string | null;
+  /** Release 发布时间（ISO-8601）；未知时为 null */
+  publishedAt: string | null;
   message: string | null;
 }
 
@@ -1153,4 +1163,40 @@ export function getUpdateCheckResult(): Promise<UpdateCheckResult> {
 /** 让后端立即重新检查（最长约 8 秒超时，超时返回 error） */
 export function refreshUpdateCheck(): Promise<UpdateCheckResult> {
   return apiPost<UpdateCheckResult>("/api/v1/update/refresh", {});
+}
+
+/** 安装包下载阶段：idle 未开始 / downloading 下载中 / done 已完成 / failed 失败 */
+export type UpdateDownloadStage = "idle" | "downloading" | "done" | "failed";
+
+/** 安装包下载进度：接口返回值与 SSE 事件载荷共用 */
+export interface UpdateProgress {
+  stage: UpdateDownloadStage;
+  message: string;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  fileName: string;
+  version: string;
+  /** 下载完成后的安装包绝对路径；未完成时为 null */
+  filePath: string | null;
+  error: string | null;
+}
+
+/** 安装包下载进度 SSE 端点 */
+export const UPDATE_STREAM_URL = `${API_BASE}/api/v1/update/stream`;
+
+/** 让后端在应用内下载最新安装包（不打开浏览器） */
+export function startUpdateDownload(): Promise<UpdateProgress> {
+  return apiPost<UpdateProgress>("/api/v1/update/download", {});
+}
+
+/** 读取当前安装包下载进度，不触发下载 */
+export function getUpdateProgress(): Promise<UpdateProgress> {
+  return apiGet<UpdateProgress>("/api/v1/update/download");
+}
+
+/** 取消正在进行的安装包下载 */
+export function cancelUpdateDownload(): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/update/download/cancel", {});
 }

@@ -15,7 +15,23 @@ import { RELEASES_URL } from "./appMeta";
 /** 检查结果：已是最新 / 有新版本 / 请求失败 */
 export type UpdateCheckResult =
   | { status: "latest"; current: string }
-  | { status: "newer"; current: string; latest: string; url: string }
+  | {
+      status: "newer";
+      current: string;
+      latest: string;
+      /** Release 页面地址：没有安装包时的兜底入口 */
+      url: string;
+      /** 安装包文件名；Release 未上传时为 null */
+      assetName: string | null;
+      /** 安装包下载直链；Release 未上传时为 null */
+      assetUrl: string | null;
+      /** 安装包字节数；未知时为 null */
+      assetSize: number | null;
+      /** Release 说明正文（Markdown 原文） */
+      notes: string | null;
+      /** Release 发布时间（ISO-8601） */
+      publishedAt: string | null;
+    }
   | { status: "error"; message: string };
 
 /** 已发现的新版本号；存在即代表界面要标红点 */
@@ -104,6 +120,11 @@ function applyBackendResult(
         current,
         latest: data.latestVersion,
         url: data.releaseUrl ?? RELEASES_URL,
+        assetName: data.assetName,
+        assetUrl: data.assetUrl,
+        assetSize: data.assetSize,
+        notes: data.notes,
+        publishedAt: data.publishedAt,
       };
     }
     setLatestVersion(null);

@@ -22,6 +22,7 @@ import { FilterSelect } from "./FilterSelect";
 import { EmptyState, HighlightText, Modal, ModalField, Panel, PanelHeader, PromptDialog, ConfirmDialog, RowAction, Segmented, Stat } from "./ui";
 import { BatchRenameDialog } from "./BatchRenameDialog";
 import { cx } from "../lib/cx";
+import { writeClipboardText } from "../lib/clipboard";
 import { useUiPrefs } from "../lib/uiPrefs";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { matchText } from "../lib/textSearch";
@@ -369,11 +370,37 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
     setContextMenu({ x: event.clientX, y: event.clientY, snapshot: multi ? null : snapshot });
   }
 
+  /** 复制快照名称到剪贴板，便于在其它地方引用 */
+  async function copySnapshotName(snapshot: SnapshotSummary) {
+    try {
+      await writeClipboardText(snapshot.name);
+      onNotify(`已复制名称：${snapshot.name}`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /** 复制选中快照的名称：按列表当前顺序换行拼接 */
+  async function copySelectedNames() {
+    if (selectedSnapshots.length === 0) {
+      onNotify("请先选中快照");
+      return;
+    }
+    const text = selectedSnapshots.map((s) => s.name).join("\n");
+    try {
+      await writeClipboardText(text);
+      onNotify(`已复制 ${selectedSnapshots.length} 个名称`);
+    } catch (e) {
+      onNotify("复制失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   /** 单条右键菜单 */
   function singleMenuEntries(snapshot: SnapshotSummary): ContextMenuEntry[] {
     return [
       { id: "restore", label: "恢复", icon: "refresh", disabled: snapshot.corrupt || busyId === snapshot.id },
       { id: "rename", label: "改名", icon: "edit", disabled: snapshot.corrupt },
+      { id: "copyName", label: "复制名称", icon: "copy" },
       "divider",
       { id: "delete", label: "删除", icon: "trash", tone: "danger", disabled: busyId === snapshot.id },
     ];
@@ -382,6 +409,7 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
   /** 批量右键菜单：只列出对当前选中集有意义的动作 */
   function batchMenuEntries(): ContextMenuEntry[] {
     return [
+      { id: "copyNames", label: `复制选中名称（${selected.size}）`, icon: "copy", disabled: batchBusy },
       { id: "batchRename", label: `批量改名（${selected.size}）`, icon: "edit", disabled: batchBusy },
       { id: "batchDelete", label: `批量删除（${selected.size}）`, icon: "trash", tone: "danger", disabled: batchBusy },
     ];
@@ -395,8 +423,12 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
       if (target) void previewRestore(target);
     } else if (id === "rename") {
       if (target) handleRename(target);
+    } else if (id === "copyName") {
+      if (target) void copySnapshotName(target);
     } else if (id === "delete") {
       if (target) handleDelete(target);
+    } else if (id === "copyNames") {
+      void copySelectedNames();
     } else if (id === "batchRename") {
       if (selectedSnapshots.length === 0) return;
       setBatchTargets(selectedSnapshots);
@@ -545,10 +577,23 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
           </div>
           {/* 多选后没有单独的批量删除入口：仍按行内「删除」逐个处理 */}
           {orderedIds.length > 0 && (
-            // 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动
-            <GlassButton size="sm" className="min-w-[70px]" onClick={toggleSelectAll} disabled={loading}>
+            // 固定按四个字的宽度，切换「全选 / 取消选中」时搜索框宽度不跳动；
+            // 已选中时用主题色高亮，避免和旁边的「创建快照」抢视觉时被忽略
+            <button
+              type="button"
+              className={cx(
+                "flex h-[30px] w-[70px] shrink-0 items-center justify-center rounded-[9px] border text-[12px] font-semibold transition-colors",
+                "disabled:cursor-not-allowed disabled:opacity-40",
+                selected.size > 0
+                  ? "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[color-mix(in_srgb,var(--accent)_80%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
+                  : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
+              )}
+              onClick={toggleSelectAll}
+              disabled={loading}
+              title={selected.size > 0 ? "取消全部选中" : "全选当前筛选结果"}
+            >
               {selected.size > 0 ? "取消选中" : "全选"}
-            </GlassButton>
+            </button>
           )}
           <GlassButton
             variant="primary"

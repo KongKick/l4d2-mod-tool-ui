@@ -1506,6 +1506,12 @@ input.checkbox:disabled {
   animation: download-done-flash 0.75s ease-out;
 }
 
+/* 已下载：外观与未下载时一致，只禁用点击，不套用通用 disabled 的压暗 */
+.download-action--locked:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
 /* 卡片左上角的下载指示：环形旋转图标 + 半透明底 */
 .download-badge {
   position: absolute;

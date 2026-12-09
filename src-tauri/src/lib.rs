@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Manager, RunEvent};
 
 mod clipboard;
+mod updater;
 
 const BACKEND_ADDRESS: &str = "127.0.0.1:8091";
 
@@ -234,7 +235,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_ui_background,
             clipboard::read_clipboard_text,
-            clipboard::write_clipboard_text
+            clipboard::write_clipboard_text,
+            updater::run_installer
         ])
         .manage(BackendProcess(Mutex::new(None)))
         .setup(|app| {

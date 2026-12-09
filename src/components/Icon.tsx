@@ -40,7 +40,8 @@ export type IconName =
   | "box"
   | "database"
   | "downloads"
-  | "sort";
+  | "sort"
+  | "copy";
 
 interface Props {
   name: IconName;
@@ -89,6 +90,7 @@ const PATHS: Record<IconName, string> = {
   box: "M12 3 3.5 7.5v9L12 21l8.5-4.5v-9zM3.5 7.5 12 12l8.5-4.5M12 12v9",
   downloads:
     "M12 3.5v9m0 0 3.5-3.5M12 12.5 8.5 9M4.5 15.5v2.5a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-2.5",
+  copy: "M9 9V6a1.5 1.5 0 0 1 1.5-1.5H19A1.5 1.5 0 0 1 20.5 6v8.5A1.5 1.5 0 0 1 19 16h-3M5 9.5h8.5A1.5 1.5 0 0 1 15 11v8.5A1.5 1.5 0 0 1 13.5 21H5a1.5 1.5 0 0 1-1.5-1.5V11A1.5 1.5 0 0 1 5 9.5z",
 };
 
 /**
