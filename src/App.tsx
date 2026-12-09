@@ -231,9 +231,14 @@ function App() {
     doImport(Array.isArray(picked) ? picked : [picked]);
   }
 
-  function handleSaved(next: AppConfig) {
-    setConfig(next);
+  function handleSaved(patch: Partial<AppConfig>) {
+    setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
     setShowSettings(false);
+  }
+
+  /** 设置页内的局部配置变更（如网络加速）：只合并字段，不关闭设置页 */
+  function handleConfigChange(patch: Partial<AppConfig>) {
+    setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
   }
 
   /** 切换菜单：设置页是覆盖层，切换时必须关掉，否则内容区一直停在设置卡片 */
@@ -343,6 +348,7 @@ function App() {
           <SettingsCard
             config={config}
             onSaved={handleSaved}
+            onConfigChange={handleConfigChange}
             onNotify={notify}
             header={renderPageHeader()}
             onOpenAbout={() => setView("about")}
@@ -358,6 +364,7 @@ function App() {
             onOpenDownloads={() => selectView("downloads")}
             focusId={workshopFocus}
             onFocusHandled={() => setWorkshopFocus(null)}
+            dataSource={config?.workshopDataSource ?? "laoyutang"}
           />
         ) : view === "downloads" ? (
           <DownloadPanel onNotify={notify} onDownloaded={() => setRefreshKey((k) => k + 1)} />

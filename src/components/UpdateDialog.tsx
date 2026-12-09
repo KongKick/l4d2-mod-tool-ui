@@ -2,7 +2,7 @@
  * 更新弹窗：检查结果、应用内下载进度与安装入口。
  *
  * <p>三态共用同一个弹窗：
- * 1. 发现新版本：展示版本号、更新说明与「下载更新」按钮；
+ * 1. 发现新版本：展示版本号、更新说明、下载源测速与「下载更新」按钮；
  * 2. 下载中：进度条 + 速度 + 取消；
  * 3. 下载完成：展示「立即安装并重启」。
  *
@@ -10,18 +10,22 @@
  * 由原生侧拉起安装程序并退出应用，全程不打开浏览器。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   UPDATE_STREAM_URL,
   cancelUpdateDownload,
   formatSize,
+  getUpdateMirrors,
   getUpdateProgress,
+  probeUpdateMirrors,
   startUpdateDownload,
+  type UpdateMirror,
   type UpdateProgress,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { Modal } from "./ui";
+import { UpdateMirrorSelect } from "./UpdateMirrorSelect";
 import { cx } from "../lib/cx";
 import { runInstaller } from "../lib/runInstaller";
 import { openExternal } from "../lib/openExternal";
@@ -29,6 +33,14 @@ import type { UpdateCheckResult } from "../lib/updateCheck";
 
 /** 有新版本时的结果类型（由 UpdateCheckResult 收窄） */
 type NewerResult = Extract<UpdateCheckResult, { status: "newer" }>;
+
+/** 选延迟最低且测速成功的源；全部超时则回退 GitHub 直连 */
+function fastestMirrorUrl(mirrors: UpdateMirror[]): string {
+  const available = mirrors
+    .filter((mirror) => mirror.latencyMs > 0)
+    .sort((left, right) => left.latencyMs - right.latencyMs);
+  return available[0]?.url ?? "";
+}
 
 interface Props {
   /** 发现的新版本信息；null 表示不展示弹窗 */
@@ -77,6 +89,72 @@ export function UpdateDialog({ update, onClose, onNotify }: Props) {
   const [starting, setStarting] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [showNotes, setShowNotes] = useState(true);
+  const [mirrors, setMirrors] = useState<UpdateMirror[]>([]);
+  const [mirror, setMirror] = useState("");
+  const [probingMirrors, setProbingMirrors] = useState(false);
+  const mirrorTouchedRef = useRef(false);
+  const mirrorProbeSeqRef = useRef(0);
+
+  const runMirrorProbe = useCallback(async (autoSelect: boolean) => {
+    const seq = ++mirrorProbeSeqRef.current;
+    setProbingMirrors(true);
+    try {
+      const probed = await probeUpdateMirrors();
+      if (seq !== mirrorProbeSeqRef.current) return;
+      setMirrors(probed);
+      if (autoSelect && !mirrorTouchedRef.current) {
+        setMirror(fastestMirrorUrl(probed));
+      }
+    } catch (e) {
+      if (seq !== mirrorProbeSeqRef.current) return;
+      onNotify("测速下载源失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      if (seq === mirrorProbeSeqRef.current) {
+        setProbingMirrors(false);
+      }
+    }
+  }, [onNotify]);
+
+  // 打开弹窗时先拿固定列表占位，再后台测速；只依赖版本号，避免父组件重渲染时反复测速
+  useEffect(() => {
+    if (!update) {
+      setMirrors([]);
+      setMirror("");
+      mirrorTouchedRef.current = false;
+      return;
+    }
+    let disposed = false;
+    setMirrors([]);
+    setMirror("");
+    setProbingMirrors(false);
+    mirrorTouchedRef.current = false;
+    getUpdateMirrors()
+      .then((list) => {
+        if (disposed) return;
+        setMirrors(list);
+        setMirror(list[0]?.url ?? "");
+        void runMirrorProbe(true);
+      })
+      .catch(() => {
+        if (disposed) return;
+        setMirrors([{ url: "", latencyMs: -1 }]);
+        setMirror("");
+      });
+    return () => {
+      disposed = true;
+      mirrorProbeSeqRef.current += 1;
+    };
+  }, [update?.latest, update?.assetUrl, runMirrorProbe]);
+
+  const handleMirrorChange = useCallback((url: string) => {
+    mirrorTouchedRef.current = true;
+    setMirror(url);
+  }, []);
+
+  const handleRefreshMirrors = useCallback(() => {
+    mirrorTouchedRef.current = false;
+    void runMirrorProbe(true);
+  }, [runMirrorProbe]);
 
   const stage = progress?.stage ?? "idle";
   const downloading = stage === "downloading";
@@ -94,7 +172,7 @@ export function UpdateDialog({ update, onClose, onNotify }: Props) {
     }
     setStarting(true);
     try {
-      const initial = await startUpdateDownload();
+      const initial = await startUpdateDownload(mirror);
       if (initial.stage === "failed") {
         onNotify(initial.error ?? "开始下载失败");
       }
@@ -103,7 +181,7 @@ export function UpdateDialog({ update, onClose, onNotify }: Props) {
     } finally {
       setStarting(false);
     }
-  }, [onNotify, starting, update]);
+  }, [mirror, onNotify, starting, update]);
 
   /** 取消下载 */
   const handleCancel = useCallback(async () => {
@@ -271,6 +349,39 @@ export function UpdateDialog({ update, onClose, onNotify }: Props) {
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {update.assetUrl && !downloading && !done && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] font-semibold tracking-[0.06em] text-dim uppercase">
+                下载源选择
+              </span>
+              <button
+                type="button"
+                onClick={handleRefreshMirrors}
+                disabled={probingMirrors || starting}
+                className="flex items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[10.5px] text-faint transition-colors hover:text-ink disabled:opacity-50"
+              >
+                <Icon
+                  name="refresh"
+                  size={10}
+                  className={probingMirrors ? "animate-spin" : undefined}
+                />
+                {probingMirrors ? "测速中…" : "重新测速"}
+              </button>
+            </div>
+            <UpdateMirrorSelect
+              value={mirror}
+              mirrors={mirrors}
+              probing={probingMirrors}
+              disabled={starting}
+              onChange={handleMirrorChange}
+            />
+            <p className="text-[10.5px] leading-relaxed text-faint">
+              默认选择延迟最低的源；镜像用于加速安装包下载，更新检查直连失败时也会尝试镜像。
+            </p>
           </div>
         )}
 

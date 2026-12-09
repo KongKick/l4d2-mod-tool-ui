@@ -32,6 +32,7 @@ import { matchText, type SearchField } from "../lib/textSearch";
 import { writeClipboardText } from "../lib/clipboard";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { DownloadDetailDialog } from "./DownloadDetailDialog";
+import { useHoverCard, type HoverCardContent } from "./HoverCard";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -106,6 +107,27 @@ function isActive(status: DownloadTaskStatus): boolean {
   return status === "pending" || status === "downloading";
 }
 
+/** 名称区域悬浮卡片：状态、来源、大小、已下载、速度与完整路径 */
+function downloadCardContent(task: DownloadTask): HoverCardContent {
+  return {
+    icon: "download",
+    title: task.title || task.filename,
+    subtitle: task.title ? task.filename : undefined,
+    rows: [
+      { label: "状态", value: STATUS_LABEL[task.status] ?? task.status },
+      { label: "来源", value: SOURCE_LABEL[task.source] ?? task.source },
+      { label: "大小", value: task.totalBytes > 0 ? formatBytes(task.totalBytes) : "未知" },
+      { label: "已下载", value: `${formatBytes(task.downloadedBytes)}（${task.progress}%）` },
+      ...(task.status === "downloading" && task.speedBytesPerSec > 0
+        ? [{ label: "速度", value: `${formatBytes(task.speedBytesPerSec)}/s` }]
+        : []),
+      ...(task.fileDeleted ? [{ label: "文件", value: "已删除" }] : []),
+    ],
+    desc: task.error || undefined,
+    footer: task.filePath || undefined,
+  };
+}
+
 function upsertTask(list: DownloadTask[], task: DownloadTask): DownloadTask[] {
   const index = list.findIndex((item) => item.id === task.id);
   if (index < 0) return [...list, task];
@@ -159,6 +181,8 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
   const [batchBusy, setBatchBusy] = useState(false);
   // 详情弹窗：只记任务 ID，详情数据由弹窗按需拉取
   const [detailId, setDetailId] = useState<string | null>(null);
+  // 名称区域悬浮卡片：与 Mod 库 / 回收站共用同一套毛玻璃组件
+  const nameCard = useHoverCard();
 
   // 打开删除弹窗时，「同时删除记录」的初值取自界面偏好
   function openDelete(task: DownloadTask) {
@@ -785,12 +809,13 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
                 <span className="tile h-9 w-9 shrink-0 text-[var(--accent)]">
                   <Icon name="download" size={16} />
                 </span>
-                <div className="min-w-0 flex-1">
+                {/* 悬浮卡片挂在名称区域：与 Mod 库 / 回收站一样，只在标题和文件名上触发，不干扰右侧操作 */}
+                <div
+                  className="min-w-0 flex-1"
+                  {...nameCard.bind(downloadCardContent(task))}
+                >
                   <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="truncate text-[12.5px] font-semibold text-ink"
-                      title={task.title}
-                    >
+                    <span className="truncate text-[12.5px] font-semibold text-ink">
                       <HighlightText text={task.title} query={keyword} />
                     </span>
                     <span className="chip shrink-0">{SOURCE_LABEL[task.source] ?? task.source}</span>
@@ -798,7 +823,7 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
                       {STATUS_LABEL[task.status] ?? task.status}
                     </span>
                   </div>
-                  <p className="mt-1 truncate font-mono text-[11px] text-dim" title={task.filename}>
+                  <p className="mt-1 truncate font-mono text-[11px] text-dim">
                     <HighlightText text={task.filename} query={keyword} />
                   </p>
                 </div>
@@ -839,7 +864,9 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
                           icon="trash"
                           onClick={() => openDelete(task)}
                           title="删除文件"
-                        />
+                        >
+                          删除
+                        </RowAction>
                       )}
                       {/* 终态任务都可以只移除记录（不动磁盘文件） */}
                       <RowAction
@@ -1058,6 +1085,8 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
           onConfirm={() => void confirmBatchAction()}
         />
       )}
+      {/* 名称悬浮卡片：portal 到 body，避免被列表滚动容器裁掉 */}
+      {nameCard.node}
     </Panel>
   );
 }

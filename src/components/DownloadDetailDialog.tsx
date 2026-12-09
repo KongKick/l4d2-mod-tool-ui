@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   formatSize,
   getDownloadTaskDetail,
+  workshopImageUrl,
   type DownloadTaskDetail,
   type DownloadTaskStatus,
 } from "../api";
@@ -128,6 +129,8 @@ export function DownloadDetailDialog({ taskId, onClose }: Props) {
 function DetailBody({ detail }: { detail: DownloadTaskDetail }) {
   const task = detail.task;
   const hasPreview = Boolean(detail.previewImage);
+  // 远程封面统一走 workshopImageUrl：Steam 图片走后端优选 IP，ZHR 图片走后端带 Referer 转发
+  const previewSrc = workshopImageUrl(detail.previewImage);
   const gallery = detail.previews.filter((url) => url && url !== detail.previewImage);
   return (
     <div className="flex flex-col gap-4">
@@ -136,7 +139,7 @@ function DetailBody({ detail }: { detail: DownloadTaskDetail }) {
         <div className="overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]">
           {hasPreview ? (
             <img
-              src={detail.previewImage ?? ""}
+              src={previewSrc}
               alt={`${task.title} 预览图`}
               className="h-[196px] w-full object-contain"
             />
@@ -295,7 +298,7 @@ function DetailBody({ detail }: { detail: DownloadTaskDetail }) {
                 title="在浏览器中查看原图"
                 onClick={() => void openExternal(url)}
               >
-                <img src={url} alt="工坊预览图" className="h-[86px] w-full object-cover" />
+                <img src={workshopImageUrl(url)} alt="工坊预览图" className="h-[86px] w-full object-cover" />
               </button>
             ))}
           </div>

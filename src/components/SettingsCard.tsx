@@ -7,15 +7,23 @@ import {
   changeDataDir,
   formatSize,
   getDataDirStatus,
+  getNetworkAcceleration,
+  refreshNetworkAcceleration,
+  saveNetworkAcceleration,
   saveRecycleRetention,
+  saveWorkshopDataSource,
   type AppConfig,
   type DataDirStatus,
+  type NetworkAccelerationMode,
+  type NetworkAccelerationStatus,
+  type WorkshopDataSource,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { MaintenanceCard } from "./MaintenanceCard";
 import { ConfirmDialog, Panel, Switch } from "./ui";
 import { cx } from "../lib/cx";
+import { openFolder } from "../lib/openFolder";
 import {
   useUiPrefs,
   BACKGROUND_BLUR_DEFAULT,
@@ -56,7 +64,10 @@ const HEADER_FADE_HEIGHT = 40;
 
 interface Props {
   config: AppConfig;
-  onSaved: (config: AppConfig) => void;
+  /** 保存普通设置：由 App 合并字段并关闭设置页 */
+  onSaved: (patch: Partial<AppConfig>) => void;
+  /** 网络加速等就地设置：只合并字段，不关闭设置页 */
+  onConfigChange: (patch: Partial<AppConfig>) => void;
   onNotify: (msg: string) => void;
   /** 页面标题区：渲染在滚动容器内部并 sticky 吸顶，内容从它下方滑过时被过渡层遮住 */
   header?: ReactNode;
@@ -139,7 +150,7 @@ const MODE_LABEL: Record<DataDirStatus["mode"], string> = {
   legacy: "旧版目录",
 };
 
-export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }: Props) {
+export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header, onOpenAbout }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   const { themes } = useTheme();
   const lightThemes = themes.filter((theme) => theme.mode === "light");
@@ -160,6 +171,75 @@ export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }:
     config.recycleRetentionDays ?? 0,
   );
   const [retentionBusy, setRetentionBusy] = useState(false);
+
+  // 工坊数据源：后端按这个值在工厂里选择实现，切换后下一次请求立即生效
+  const [workshopSource, setWorkshopSource] = useState<WorkshopDataSource>(
+    config.workshopDataSource ?? "laoyutang",
+  );
+  const [workshopSourceBusy, setWorkshopSourceBusy] = useState(false);
+
+  // 网络加速：后端持有当前优选 IP，前端只做展示与触发；测速中轮询状态
+  const [network, setNetwork] = useState<NetworkAccelerationStatus | null>(null);
+  const [networkBusy, setNetworkBusy] = useState(false);
+  const [networkMode, setNetworkMode] = useState<NetworkAccelerationMode>(
+    config.workshopIpMode ?? "auto",
+  );
+  const [manualIp, setManualIp] = useState(config.workshopFixedIp ?? "");
+
+  useEffect(() => {
+    let alive = true;
+    getNetworkAcceleration()
+      .then((status) => {
+        if (!alive) return;
+        setNetwork(status);
+        setNetworkMode(status.mode);
+        setManualIp(status.fixedIp ?? "");
+      })
+      .catch(() => {
+        // 后端未就绪时静默：卡片显示占位，不影响其他设置
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 测速是后台任务：selecting 为 true 时轮询；启动早期可能还没置 selecting，
+  // 只要自动模式、已开启、没有当前 IP 且没有错误，也用有限轮询兜底，避免界面一直停在“等待优选”。
+  const waitingAutoSelection = Boolean(
+    network?.enabled
+      && network.mode === "auto"
+      && !network.currentIp
+      && !network.lastError,
+  );
+  useEffect(() => {
+    if (!network?.selecting && !waitingAutoSelection) return;
+    let alive = true;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > 30) {
+        window.clearInterval(timer);
+        return;
+      }
+      getNetworkAcceleration()
+        .then((status) => {
+          if (!alive) return;
+          setNetwork(status);
+          setNetworkMode(status.mode);
+        })
+        .catch(() => {
+          /* 单次轮询失败不打断，下一轮继续 */
+        });
+    }, 1200);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [network?.selecting, waitingAutoSelection]);
+
+  useEffect(() => {
+    setWorkshopSource(config.workshopDataSource ?? "laoyutang");
+  }, [config.workshopDataSource]);
 
   useEffect(() => {
     let alive = true;
@@ -245,6 +325,19 @@ export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }:
     }
   }
 
+  /** 在资源管理器中打开目录：游戏目录与数据目录共用，失败原因直接提示 */
+  async function openLocation(path: string | null | undefined, label: string) {
+    if (!path) {
+      onNotify(`尚未设置${label}`);
+      return;
+    }
+    try {
+      await openFolder(path);
+    } catch (e) {
+      onNotify(`打开${label}失败：` + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   /** 选择新的数据目录：只登记请求，提示用户重启 */
   async function chooseDataDir() {
     if (!("__TAURI_INTERNALS__" in window)) {
@@ -312,6 +405,100 @@ export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }:
       onNotify("保存失败：" + (e instanceof Error ? e.message : String(e)));
     } finally {
       setRetentionBusy(false);
+    }
+  }
+
+  /** 切换工坊数据源：保存成功后只合并配置，不关闭设置页 */
+  async function changeWorkshopSource(next: WorkshopDataSource) {
+    if (next === workshopSource || workshopSourceBusy) return;
+    setWorkshopSourceBusy(true);
+    try {
+      await saveWorkshopDataSource(next);
+      setWorkshopSource(next);
+      onConfigChange({ workshopDataSource: next });
+      onNotify(
+        next === "zhrradiant"
+          ? "已切换到 ZHR 镜像；它的图片自带加速，不再套用本工具优选 IP"
+          : "已切换到老唐镜像",
+      );
+    } catch (e) {
+      onNotify("切换工坊数据源失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setWorkshopSourceBusy(false);
+    }
+  }
+
+  /** 网络加速统一保存：成功后同步本地状态与 AppConfig，不关闭设置页 */
+  async function applyNetwork(
+    payload: { enabled: boolean; mode: NetworkAccelerationMode; fixedIp?: string | null },
+    successText: string,
+  ) {
+    setNetworkBusy(true);
+    try {
+      const status = await saveNetworkAcceleration(payload);
+      setNetwork(status);
+      setNetworkMode(status.mode);
+      setManualIp(status.fixedIp ?? "");
+      onConfigChange({
+        workshopIpEnabled: status.enabled,
+        workshopIpMode: status.mode,
+        workshopFixedIp: status.fixedIp,
+      });
+      onNotify(successText);
+    } catch (e) {
+      onNotify("保存网络加速失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setNetworkBusy(false);
+    }
+  }
+
+  /** 开启/关闭优选 IP；手动模式必须先有 IP，否则后端会拒绝 */
+  function toggleNetwork(next: boolean) {
+    if (next && networkMode === "manual" && !manualIp.trim()) {
+      onNotify("手动模式需要先选择或填写一个 IP");
+      return;
+    }
+    void applyNetwork(
+      { enabled: next, mode: networkMode, fixedIp: networkMode === "manual" ? manualIp.trim() : null },
+      next ? "已开启优选 IP 加速" : "已关闭优选 IP 加速",
+    );
+  }
+
+  /** 切换自动/手动：自动模式立即重新测速；手动模式等用户点「应用」才落盘 */
+  function changeNetworkMode(next: NetworkAccelerationMode) {
+    setNetworkMode(next);
+    if (next === "auto") {
+      if (network?.enabled) {
+        void applyNetwork({ enabled: true, mode: "auto", fixedIp: null }, "已切换为自动优选");
+      }
+      return;
+    }
+    if (network?.enabled && !manualIp.trim()) {
+      onNotify("手动模式需要先选择或填写一个 IP，再点「应用」");
+    }
+  }
+
+  /** 应用手动 IP：先做 IPv4 形式校验，后端还会再校验一次 */
+  function applyManualIp() {
+    const ip = manualIp.trim();
+    if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip)) {
+      onNotify("请输入正确的 IPv4 地址");
+      return;
+    }
+    void applyNetwork({ enabled: true, mode: "manual", fixedIp: ip }, `已固定到 ${ip}`);
+  }
+
+  /** 重新测速：只允许自动模式且已开启 */
+  async function refreshNetwork() {
+    setNetworkBusy(true);
+    try {
+      const status = await refreshNetworkAcceleration();
+      setNetwork(status);
+      onNotify("已开始重新测速，稍后自动更新");
+    } catch (e) {
+      onNotify("重新测速失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setNetworkBusy(false);
     }
   }
 
@@ -499,6 +686,15 @@ export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }:
           </div>
 
           <div className="flex items-center justify-end gap-2">
+            <GlassButton
+              variant="glass"
+              onClick={() => void openLocation(config.addonDir, "游戏目录")}
+              disabled={!config.addonDir}
+              title={config.addonDir ? `在资源管理器中打开 ${config.addonDir}` : "尚未设置游戏目录"}
+            >
+              <Icon name="external" size={14} />
+              打开位置
+            </GlassButton>
             <GlassButton variant="primary" onClick={chooseDir}>
               <Icon name="folder" size={14} />
               选择目录
@@ -580,6 +776,15 @@ export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }:
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <GlassButton
+              variant="glass"
+              onClick={() => void openLocation(dataDir?.dataDir, "数据目录")}
+              disabled={!dataDir}
+              title={dataDir ? `在资源管理器中打开 ${dataDir.dataDir}` : "正在读取数据目录"}
+            >
+              <Icon name="external" size={14} />
+              打开位置
+            </GlassButton>
             <GlassButton
               variant="glass"
               onClick={() => setResetConfirm(true)}
@@ -688,6 +893,152 @@ export function SettingsCard({ config, onSaved, onNotify, header, onOpenAbout }:
               onNotify(next ? "删除文件时将默认同时删除记录" : "删除文件时将默认保留记录");
             }}
           />
+        </Panel>
+
+        {/* 工坊数据源：后端工厂按这里的值选择 IWorkshopDataSource 实现 */}
+        <Panel padded className="gap-4 p-6">
+          <div className="flex items-start gap-3">
+            <span className="tile h-10 w-10 text-[var(--violet)]">
+              <Icon name="layers" size={19} />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-ink">工坊数据源</h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-dim">
+                选择工坊列表、链接解析和详情使用的数据源。切换后下一次请求立即生效，不需要重启。
+              </p>
+            </div>
+          </div>
+
+          <ChoiceRow
+            title="当前来源"
+            desc="老唐镜像走 Steam 兼容接口；ZHR 镜像索引范围较小，作为备用来源。"
+            value={workshopSource}
+            options={[
+              { value: "laoyutang", label: "老唐镜像", hint: "Steam 兼容接口，图片仍走本工具加速" },
+              { value: "zhrradiant", label: "ZHR 镜像", hint: "备用来源，图片自带加速" },
+            ]}
+            onChange={(next) => void changeWorkshopSource(next)}
+          />
+
+          <p className="text-[10.5px] leading-relaxed text-faint">
+            ZHR 的预览图已经由该站点加速，本工具不会再套用优选 IP；工坊文件下载仍使用网络加速设置。
+            两个来源的索引总量与排序口径不同，切换后列表内容可能变化。
+          </p>
+        </Panel>
+
+        {/* 网络加速：只改写 Steam 图片/文件 CDN 的直连 IP，不做系统代理 */}
+        <Panel padded className="gap-4 p-6">
+          <div className="flex items-start gap-3">
+            <span className="tile h-10 w-10 text-[var(--info)]">
+              <Icon name="globe" size={19} />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-ink">网络加速</h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-dim">
+                为 Steam 创意工坊的图片和文件下载优选 CDN 边缘 IP，只改写连接目标，不改域名、证书与系统代理。
+              </p>
+            </div>
+          </div>
+
+          <ToggleRow
+            title="开启优选 IP 加速"
+            desc="关闭时全部走系统 DNS 直连；开启后只对 cdn.steamusercontent.com 与 images.steamusercontent.com 生效。"
+            checked={network?.enabled ?? config.workshopIpEnabled ?? false}
+            onChange={toggleNetwork}
+          />
+
+          <div className="rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase">
+                  当前优选 IP
+                </p>
+                <p className="mt-1 break-all font-mono text-[13px] font-semibold text-ink">
+                  {!(network?.enabled ?? config.workshopIpEnabled)
+                    ? "未开启"
+                    : network?.selecting || waitingAutoSelection
+                      ? "正在测速优选…"
+                      : network?.currentIp ?? "等待优选"}
+                </p>
+                <p className="mt-0.5 text-[11px] text-faint">
+                  {network?.currentCategory ?? "开启后自动从 IP 池测速选择延迟与速度最优的节点"}
+                </p>
+              </div>
+              {network?.enabled && networkMode === "auto" && (
+                <GlassButton
+                  size="sm"
+                  variant="glass"
+                  disabled={networkBusy || network?.selecting}
+                  onClick={() => void refreshNetwork()}
+                >
+                  <Icon name="refresh" size={14} />
+                  {network?.selecting ? "测速中" : "重新测速"}
+                </GlassButton>
+              )}
+            </div>
+          </div>
+
+          <ChoiceRow
+            title="优选方式"
+            desc="自动模式会并行测延迟和下载速度；手动模式固定使用指定 IP，不再自动测速。"
+            value={networkMode}
+            options={[
+              { value: "auto", label: "自动优选", hint: "拉取 IP 池并测速，选择最快节点" },
+              { value: "manual", label: "手动固定", hint: "固定使用指定 IP" },
+            ]}
+            onChange={changeNetworkMode}
+          />
+
+          {networkMode === "manual" && (
+            <div className="flex flex-col gap-3 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+              <p className="text-[12px] leading-relaxed text-faint">
+                可以从测速结果里选一个，也可以直接填写 IPv4 地址。
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <select
+                  className="field min-w-0 flex-1"
+                  value={network?.candidates.some((item) => item.ip === manualIp) ? manualIp : ""}
+                  onChange={(event) => setManualIp(event.currentTarget.value)}
+                  aria-label="选择候选 IP"
+                >
+                  <option value="">选择测速候选…</option>
+                  {(network?.candidates ?? []).map((item) => (
+                    <option key={item.ip} value={item.ip}>
+                      {item.ip} · {item.category}
+                      {item.latencyMs != null ? ` · ${item.latencyMs} ms` : ""}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className="field min-w-0 flex-1 font-mono"
+                  value={manualIp}
+                  onChange={(event) => setManualIp(event.currentTarget.value)}
+                  placeholder="例如 23.59.72.59"
+                  aria-label="手动填写 IP"
+                  spellCheck={false}
+                />
+                <GlassButton
+                  size="sm"
+                  variant="primary"
+                  disabled={networkBusy}
+                  onClick={applyManualIp}
+                >
+                  应用
+                </GlassButton>
+              </div>
+              {network?.candidates.length ? (
+                <p className="text-[10.5px] leading-relaxed text-faint">
+                  候选来自第三方 IP 池，延迟与速度会随网络环境变化；失效时切回自动优选或重新测速。
+                </p>
+              ) : null}
+            </div>
+          )}
+
+          {network?.lastError && <div className="note note-danger">{network.lastError}</div>}
+
+          <p className="text-[10.5px] leading-relaxed text-faint">
+            只作用于本工具的工坊图片与文件下载，不影响 Steam 客户端、游戏下载、浏览器或普通直链。
+          </p>
         </Panel>
 
         {/* 界面设置：只影响前端显示，不写后端配置 */}

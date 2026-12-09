@@ -68,6 +68,24 @@ fn read_ui_background(path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// 在系统文件管理器中打开指定目录（资源管理器 / Finder / 文件管理器）。
+///
+/// <p>只接受已存在的目录，路径为空或不是文件夹时返回可读错误，由前端提示。
+/// 走 opener 插件的 Rust API 而不是前端 `open_path` 命令：后者受 capability 路径白名单限制，
+/// 而游戏目录与数据目录可以由用户选到任意盘符，白名单无法预先枚举。
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("目录为空".to_string());
+    }
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err(format!("目录不存在或不是文件夹：{path}"));
+    }
+    tauri_plugin_opener::open_path(&dir, None::<&str>)
+        .map_err(|error| format!("打开文件夹失败：{error}"))
+}
+
 /// 保存由本进程启动的后端子进程，应用退出时负责结束它。
 struct BackendProcess(Mutex<Option<Child>>);
 
@@ -234,6 +252,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             read_ui_background,
+            open_folder,
             clipboard::read_clipboard_text,
             clipboard::write_clipboard_text,
             updater::run_installer

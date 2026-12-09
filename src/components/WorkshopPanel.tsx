@@ -10,9 +10,11 @@ import {
   type DownloadTask,
   type DownloadTaskStatus,
   type WorkshopDetailView,
+  type WorkshopDataSource,
   type WorkshopGroup,
   type WorkshopItem,
   type WorkshopListItem,
+  workshopImageUrl,
 } from "../api";
 import { Icon, type IconName } from "./Icon";
 import { GlassButton } from "./GlassButton";
@@ -34,6 +36,8 @@ interface Props {
   focusId?: string | null;
   /** 详情已触发，通知外部清空 focusId，保证再次点击同一项仍能打开 */
   onFocusHandled?: () => void;
+  /** 当前工坊数据源；ZHR 接口不支持按物品/合集筛选 */
+  dataSource?: WorkshopDataSource;
 }
 
 const SORTS = [
@@ -221,7 +225,7 @@ function DownloadAction({
   );
 }
 
-export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId, onFocusHandled }: Props) {
+export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId, onFocusHandled, dataSource = "laoyutang" }: Props) {
   const [mode, setMode] = useState<"browse" | "link">("browse");
 
   // 浏览
@@ -382,6 +386,13 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
     },
     [filetype, onNotify, query, sort, tag],
   );
+
+  // ZHR 接口没有物品/合集筛选参数，切换过去时回到“全部”，避免 UI 状态与实际结果不一致
+  useEffect(() => {
+    if (dataSource === "zhrradiant" && filetype !== "0") {
+      setFiletype("0");
+    }
+  }, [dataSource, filetype]);
 
   useEffect(() => {
     void loadList(1, true);
@@ -655,7 +666,7 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
             <div className="flex items-center gap-3 px-3.5 py-2" key={item.publishedFileId || item.title}>
               <div className="h-9 w-16 shrink-0 overflow-hidden rounded-[6px] border border-line bg-[var(--inset)]">
                 {item.previewUrl ? (
-                  <img className="h-full w-full object-cover" src={item.previewUrl} alt="" loading="lazy" />
+                  <img className="h-full w-full object-cover" src={workshopImageUrl(item.previewUrl)} alt="" loading="lazy" />
                 ) : (
                   <span className="grid h-full place-items-center text-[9px] text-faint">无预览</span>
                 )}
@@ -771,7 +782,7 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                   {detailPreview ? (
                     <img
                       className="aspect-[16/10] w-full object-cover"
-                      src={detailPreview}
+                      src={workshopImageUrl(detailPreview)}
                       alt={detail.main.title}
                     />
                   ) : (
@@ -793,7 +804,7 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                         )}
                         onClick={() => setActivePreview(url)}
                       >
-                        <img className="h-full w-full object-cover" src={url} alt="" loading="lazy" />
+                        <img className="h-full w-full object-cover" src={workshopImageUrl(url)} alt="" loading="lazy" />
                       </button>
                     ))}
                   </div>
@@ -891,7 +902,7 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                     <div className="flex items-center gap-3 px-4 py-2" key={item.publishedFileId}>
                       <div className="h-9 w-16 shrink-0 overflow-hidden rounded-[6px] border border-line bg-[var(--inset)]">
                         {item.previewUrl ? (
-                          <img className="h-full w-full object-cover" src={item.previewUrl} alt="" loading="lazy" />
+                          <img className="h-full w-full object-cover" src={workshopImageUrl(item.previewUrl)} alt="" loading="lazy" />
                         ) : (
                           <span className="grid h-full place-items-center text-[9px] text-faint">无预览</span>
                         )}
@@ -1024,14 +1035,20 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
             {/* 主区：工具栏 + 卡片网格（唯一滚动容器） */}
             <div className="flex min-w-0 flex-1 flex-col gap-2.5">
               <div className="flex shrink-0 items-center gap-2">
-                <Segmented
-                  value={filetype}
-                  onChange={setFiletype}
-                  options={[
-                    { value: "0", label: "物品" },
-                    { value: "1", label: "合集" },
-                  ]}
-                />
+                {dataSource === "zhrradiant" ? (
+                  <span className="chip shrink-0" title="ZHR 接口不支持按物品/合集筛选，返回全部类型">
+                    全部类型
+                  </span>
+                ) : (
+                  <Segmented
+                    value={filetype}
+                    onChange={setFiletype}
+                    options={[
+                      { value: "0", label: "物品" },
+                      { value: "1", label: "合集" },
+                    ]}
+                  />
+                )}
                 <div className="relative min-w-0 flex-1">
                   <Icon
                     name="search"
@@ -1068,7 +1085,7 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                         {item.previewUrl ? (
                           <img
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                            src={item.previewUrl}
+                            src={workshopImageUrl(item.previewUrl)}
                             alt=""
                             loading="lazy"
                           />

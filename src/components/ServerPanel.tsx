@@ -27,6 +27,7 @@ import { cx } from "../lib/cx";
 import { EmptyState, Modal, ModalField, ConfirmDialog, Panel, PanelHeader, RowAction } from "./ui";
 import { BatchEditServerDialog } from "./BatchEditServerDialog";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { useHoverCard, type HoverCardContent } from "./HoverCard";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -55,6 +56,36 @@ function describeImport(result: ServerImportResult): string {
   if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 台`);
   if (result.failed > 0) parts.push(`失败 ${result.failed} 台`);
   return parts.length === 0 ? "配置里没有可导入的服务器" : parts.join("，");
+}
+
+/** 名称区域悬浮卡片：在线状态、实际上报名称、地图、人数与延迟 */
+function serverCardContent(
+  server: SavedServer,
+  status: ServerStatus | "loading" | undefined,
+): HoverCardContent {
+  const live = status && status !== "loading" ? status : null;
+  return {
+    icon: "server",
+    title: server.name || server.address,
+    subtitle: server.name ? server.address : undefined,
+    rows: [
+      {
+        label: "状态",
+        value: !status ? "未查询" : status === "loading" ? "查询中…" : status.online ? "在线" : "离线",
+      },
+      ...(live && live.online
+        ? [
+            ...(live.name && live.name !== server.name
+              ? [{ label: "实际名称", value: live.name }]
+              : []),
+            { label: "地图", value: live.map || "未知地图" },
+            { label: "玩家", value: `${live.players} / ${live.maxPlayers}` },
+            { label: "延迟", value: `${live.pingMs} ms` },
+          ]
+        : []),
+    ],
+    desc: live && !live.online ? live.error || "服务器当前离线" : undefined,
+  };
 }
 
 export function ServerPanel({ onNotify }: Props) {
@@ -98,6 +129,8 @@ export function ServerPanel({ onNotify }: Props) {
   // 批量编辑弹窗与提交中的忙碌态
   const [batchEditOpen, setBatchEditOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  // 名称区域悬浮卡片：与 Mod 库 / 回收站 / 下载管理共用同一套毛玻璃组件
+  const nameCard = useHoverCard();
 
   /** 收藏过滤：名称或地址不区分大小写包含匹配 */
   const visibleServers = useMemo(() => {
@@ -761,7 +794,11 @@ export function ServerPanel({ onNotify }: Props) {
                 <span className="tile h-9 w-9 text-[var(--accent)]">
                   <Icon name="server" size={16} />
                 </span>
-                <div className="min-w-0 flex-1">
+                {/* 悬浮卡片挂在名称区域：只在名称/地址上触发，不干扰右侧操作 */}
+                <div
+                  className="min-w-0 flex-1"
+                  {...nameCard.bind(serverCardContent(server, statuses[server.address]))}
+                >
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-[12.5px] font-semibold text-ink">{server.name}</span>
                     {liveNameOf(server) && (
@@ -1008,6 +1045,8 @@ export function ServerPanel({ onNotify }: Props) {
           onConfirm={confirmDelete}
         />
       )}
+      {/* 名称悬浮卡片：portal 到 body，避免被列表滚动容器裁掉 */}
+      {nameCard.node}
     </>
   );
 }

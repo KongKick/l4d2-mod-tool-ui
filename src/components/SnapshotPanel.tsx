@@ -4,9 +4,9 @@ import {
   createSnapshot,
   deleteSnapshot,
   formatSize,
+  getDataDirStatus,
   getRestorePlan,
   listSnapshots,
-  openSnapshotDirectory,
   renameSnapshot,
   restoreSnapshot,
   SNAPSHOT_STREAM_URL,
@@ -22,11 +22,13 @@ import { FilterSelect } from "./FilterSelect";
 import { EmptyState, HighlightText, Modal, ModalField, Panel, PanelHeader, PromptDialog, ConfirmDialog, RowAction, Segmented, Stat } from "./ui";
 import { BatchRenameDialog } from "./BatchRenameDialog";
 import { cx } from "../lib/cx";
+import { openFolder } from "../lib/openFolder";
 import { writeClipboardText } from "../lib/clipboard";
 import { useUiPrefs } from "../lib/uiPrefs";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { matchText } from "../lib/textSearch";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { useHoverCard, type HoverCardContent } from "./HoverCard";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -69,6 +71,28 @@ function formatTime(value: string): string {
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 名称区域悬浮卡片：类型、创建时间、内容、来源目录与完整路径 */
+function snapshotCardContent(snapshot: SnapshotSummary): HoverCardContent {
+  return {
+    icon: snapshot.type === "full" ? "shield" : "layers",
+    title: snapshot.name || snapshot.id,
+    subtitle: snapshot.name && snapshot.id !== snapshot.name ? snapshot.id : undefined,
+    rows: [
+      { label: "类型", value: TYPE_LABEL[snapshot.type] ?? snapshot.type },
+      { label: "创建时间", value: formatTime(snapshot.createdAt) },
+      {
+        label: "内容",
+        value: `${snapshot.itemCount} 个 Mod · ${formatSize(snapshot.totalBytes)}`,
+      },
+      { label: "来源目录", value: snapshot.sourceRoot || "—" },
+      ...(snapshot.hasAddonList ? [{ label: "addonlist", value: "包含" }] : []),
+      ...(snapshot.corrupt ? [{ label: "状态", value: "已损坏" }] : []),
+    ],
+    desc: snapshot.error || undefined,
+    footer: snapshot.directory,
+  };
 }
 
 /** 进度条 + 阶段文案：创建快照、检查恢复计划、执行恢复共用同一套展示 */
@@ -172,6 +196,8 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
   const [batchRenameOpen, setBatchRenameOpen] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  // 名称区域悬浮卡片：与 Mod 库 / 回收站 / 下载管理共用同一套毛玻璃组件
+  const nameCard = useHoverCard();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -310,9 +336,17 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
     }
   }
 
+  /**
+   * 打开快照根目录。
+   *
+   * <p>路径由后端返回（数据目录可能被用户切换过），打开动作交给 Tauri 命令：
+   * 与游戏目录、数据目录的「打开位置」保持一致，窗口能正常激活到前台；
+   * 后端不再直接调 explorer.exe，避免后台进程打开被系统压到后面。
+   */
   async function handleOpenDirectory() {
     try {
-      await openSnapshotDirectory();
+      const status = await getDataDirStatus();
+      await openFolder(status.snapshotDir);
     } catch (e) {
       onNotify("打开目录失败：" + (e instanceof Error ? e.message : String(e)));
     }
@@ -663,7 +697,11 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
                       <Icon name={snapshot.type === "full" ? "shield" : "layers"} size={16} />
                     </span>
 
-                    <div className="min-w-0 flex-1">
+                    {/* 悬浮卡片挂在名称区域：只在名称/元信息上触发，不干扰右侧操作 */}
+                    <div
+                      className="min-w-0 flex-1"
+                      {...nameCard.bind(snapshotCardContent(snapshot))}
+                    >
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate text-[12.5px] font-semibold text-ink">
                           <HighlightText text={snapshot.name} query={search} />
@@ -994,6 +1032,8 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
           onConfirm={confirmDelete}
         />
       )}
+      {/* 名称悬浮卡片：portal 到 body，避免被列表滚动容器裁掉 */}
+      {nameCard.node}
     </>
   );
 }

@@ -32,6 +32,40 @@ export interface AppConfig {
   addonDir: string | null;
   /** 回收站自动清理保留天数：0 表示永不自动清理 */
   recycleRetentionDays?: number;
+  /** 是否开启 Steam CDN 优选 IP 加速 */
+  workshopIpEnabled?: boolean;
+  /** 优选模式：自动测速 / 手动固定 */
+  workshopIpMode?: "auto" | "manual";
+  /** 手动模式固定的 IP；空表示未固定 */
+  workshopFixedIp?: string | null;
+  /** 工坊数据源：老唐镜像 / ZHR 镜像 */
+  workshopDataSource?: WorkshopDataSource;
+}
+
+/** 工坊数据源；值与后端 WorkshopDataSourceEnum 保持一致 */
+export type WorkshopDataSource = "laoyutang" | "zhrradiant";
+
+/** 网络加速模式：auto 自动测速 / manual 手动固定 */
+export type NetworkAccelerationMode = "auto" | "manual";
+
+/** 一条 Steam CDN 候选 IP 的测速结果 */
+export interface NetworkIpOption {
+  ip: string;
+  category: string;
+  latencyMs: number | null;
+  speedBytesPerSec: number | null;
+}
+
+/** 网络加速当前状态 */
+export interface NetworkAccelerationStatus {
+  enabled: boolean;
+  mode: NetworkAccelerationMode;
+  fixedIp: string | null;
+  currentIp: string | null;
+  currentCategory: string | null;
+  selecting: boolean;
+  lastError: string | null;
+  candidates: NetworkIpOption[];
 }
 
 /** 数据目录模式：default 默认 / portable 便携 / custom 自定义 / legacy 旧版 */
@@ -365,6 +399,61 @@ export function saveRecycleRetention(days: number): Promise<boolean> {
   return apiPost<boolean>("/api/v1/toolConfig/recycleRetention", { days });
 }
 
+/** 保存工坊数据源；切换后下一次列表/解析请求立即生效 */
+export function saveWorkshopDataSource(source: WorkshopDataSource): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/toolConfig/workshopDataSource", { source });
+}
+
+/** 读取 Steam CDN 优选 IP 当前状态与候选列表 */
+export function getNetworkAcceleration(): Promise<NetworkAccelerationStatus> {
+  return apiGet<NetworkAccelerationStatus>("/api/v1/network/acceleration");
+}
+
+/** 保存网络加速设置；保存后后端会按新设置重新优选或切换固定 IP */
+export function saveNetworkAcceleration(payload: {
+  enabled: boolean;
+  mode: NetworkAccelerationMode;
+  fixedIp?: string | null;
+}): Promise<NetworkAccelerationStatus> {
+  return apiPost<NetworkAccelerationStatus>("/api/v1/network/acceleration", payload);
+}
+
+/** 重新拉取 IP 池并测速优选 */
+export function refreshNetworkAcceleration(): Promise<NetworkAccelerationStatus> {
+  return apiPost<NetworkAccelerationStatus>("/api/v1/network/acceleration/refresh", {});
+}
+
+/** Steam 图片 CDN 域名：只有这些域名才走本地代理 */
+const STEAM_IMAGE_HOSTS = new Set(["cdn.steamusercontent.com", "images.steamusercontent.com"]);
+
+/** zhrradiant 的图片已经由它的加速器处理，但加速器要求 ZHR Referer，需由本地后端透明转发 */
+const ZHR_IMAGE_ACCELERATOR_SUFFIX = ".zhrradiantcos.top";
+
+/**
+ * 把 Steam 图片和 ZHR 加速图片换成后端代理地址。
+ *
+ * <p>Steam 图片由后端按当前优选 IP 拨号，但保留原域名 Host 与 TLS SNI；
+ * ZHR 图片由后端补 Referer 后直连转发，不使用优选 IP；其他域名原样返回。
+ */
+export function workshopImageUrl(url: string | null | undefined): string {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    // ZHR 的图片加速器拒绝无 Referer 的浏览器请求，交给本地后端补 Referer 透明转发；
+    // 后端对该域名不读取优选 IP，只做直连，不会二次加速。
+    if (host.endsWith(ZHR_IMAGE_ACCELERATOR_SUFFIX)) {
+      return `${API_BASE}/api/v1/workshop/image?url=${encodeURIComponent(url)}`;
+    }
+    if (parsed.protocol !== "https:" || !STEAM_IMAGE_HOSTS.has(host)) {
+      return url;
+    }
+    return `${API_BASE}/api/v1/workshop/image?url=${encodeURIComponent(url)}`;
+  } catch {
+    return url;
+  }
+}
+
 export function setTags(
   fileName: string,
   primaryTag: string,
@@ -535,11 +624,6 @@ export function getRestorePlan(id: string): Promise<SnapshotRestorePlan> {
 
 export function restoreSnapshot(id: string): Promise<SnapshotRestoreResult> {
   return apiPost<SnapshotRestoreResult>(`/api/v1/snapshots/${id}/restore`, {});
-}
-
-/** 在系统文件管理器中打开快照根目录 */
-export function openSnapshotDirectory(): Promise<boolean> {
-  return apiPost<boolean>("/api/v1/snapshots/openDirectory", {});
 }
 
 // ==================== 服务器 ====================
@@ -1165,6 +1249,22 @@ export function refreshUpdateCheck(): Promise<UpdateCheckResult> {
   return apiPost<UpdateCheckResult>("/api/v1/update/refresh", {});
 }
 
+/** GitHub 安装包下载源：url 为空表示直连；latencyMs 为 -1 表示超时 */
+export interface UpdateMirror {
+  url: string;
+  latencyMs: number;
+}
+
+/** 读取可选下载源（不测速，latencyMs 全部为 0） */
+export function getUpdateMirrors(): Promise<UpdateMirror[]> {
+  return apiGet<UpdateMirror[]>("/api/v1/update/mirrors");
+}
+
+/** 让后端并行测速全部下载源，返回带延迟的列表 */
+export function probeUpdateMirrors(): Promise<UpdateMirror[]> {
+  return apiPost<UpdateMirror[]>("/api/v1/update/mirrors/probe", {});
+}
+
 /** 安装包下载阶段：idle 未开始 / downloading 下载中 / done 已完成 / failed 失败 */
 export type UpdateDownloadStage = "idle" | "downloading" | "done" | "failed";
 
@@ -1186,9 +1286,9 @@ export interface UpdateProgress {
 /** 安装包下载进度 SSE 端点 */
 export const UPDATE_STREAM_URL = `${API_BASE}/api/v1/update/stream`;
 
-/** 让后端在应用内下载最新安装包（不打开浏览器） */
-export function startUpdateDownload(): Promise<UpdateProgress> {
-  return apiPost<UpdateProgress>("/api/v1/update/download", {});
+/** 让后端在应用内下载最新安装包（mirror 为空表示 GitHub 直连） */
+export function startUpdateDownload(mirror: string): Promise<UpdateProgress> {
+  return apiPost<UpdateProgress>("/api/v1/update/download", { mirror });
 }
 
 /** 读取当前安装包下载进度，不触发下载 */
