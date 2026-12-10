@@ -40,10 +40,17 @@ export interface AppConfig {
   workshopFixedIp?: string | null;
   /** 工坊数据源：老唐镜像 / ZHR 镜像 */
   workshopDataSource?: WorkshopDataSource;
+  /** 工坊 DNS 模式：系统 / 腾讯 / 阿里 / 自定义 */
+  workshopDnsMode?: WorkshopDnsMode;
+  /** 自定义工坊 DNS 地址；仅 custom 模式使用 */
+  workshopDnsCustomAddress?: string | null;
 }
 
 /** 工坊数据源；值与后端 WorkshopDataSourceEnum 保持一致 */
 export type WorkshopDataSource = "laoyutang" | "zhrradiant";
+
+/** 工坊 DNS 模式；值与后端 WorkshopDnsModeEnum 保持一致 */
+export type WorkshopDnsMode = "system" | "dnspod" | "alidns" | "custom";
 
 /** 网络加速模式：auto 自动测速 / manual 手动固定 */
 export type NetworkAccelerationMode = "auto" | "manual";
@@ -402,6 +409,11 @@ export function saveRecycleRetention(days: number): Promise<boolean> {
 /** 保存工坊数据源；切换后下一次列表/解析请求立即生效 */
 export function saveWorkshopDataSource(source: WorkshopDataSource): Promise<boolean> {
   return apiPost<boolean>("/api/v1/toolConfig/workshopDataSource", { source });
+}
+
+/** 保存工坊 DNS；保存后下一次工坊列表/详情/链接解析请求立即使用新 DNS */
+export function saveWorkshopDns(mode: WorkshopDnsMode, customAddress = ""): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/toolConfig/workshopDns", { mode, customAddress });
 }
 
 /** 读取 Steam CDN 优选 IP 当前状态与候选列表 */

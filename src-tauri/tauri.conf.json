@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "l4d2-mod-tool",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "identifier": "com.admin.l4d2-mod-tool",
   "build": {
     "beforeDevCommand": "pnpm dev",

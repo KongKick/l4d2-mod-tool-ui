@@ -12,11 +12,13 @@ import {
   saveNetworkAcceleration,
   saveRecycleRetention,
   saveWorkshopDataSource,
+  saveWorkshopDns,
   type AppConfig,
   type DataDirStatus,
   type NetworkAccelerationMode,
   type NetworkAccelerationStatus,
   type WorkshopDataSource,
+  type WorkshopDnsMode,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
@@ -150,6 +152,14 @@ const MODE_LABEL: Record<DataDirStatus["mode"], string> = {
   legacy: "旧版目录",
 };
 
+/** 工坊 DNS 的固定服务器展示文案；custom 由用户输入补全 */
+const WORKSHOP_DNS_SERVER: Record<WorkshopDnsMode, string> = {
+  system: "跟随 Windows 当前 DNS",
+  dnspod: "119.29.29.29",
+  alidns: "223.5.5.5",
+  custom: "自定义地址",
+};
+
 export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header, onOpenAbout }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   const { themes } = useTheme();
@@ -178,7 +188,16 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
   );
   const [workshopSourceBusy, setWorkshopSourceBusy] = useState(false);
 
-  // 网络加速：后端持有当前优选 IP，前端只做展示与触发；测速中轮询状态
+  // 工坊 DNS：只影响工坊列表、详情和链接解析，保存后下一次请求生效
+  const [workshopDnsMode, setWorkshopDnsMode] = useState<WorkshopDnsMode>(
+    config.workshopDnsMode ?? "system",
+  );
+  const [workshopDnsCustom, setWorkshopDnsCustom] = useState(
+    config.workshopDnsCustomAddress ?? "",
+  );
+  const [workshopDnsBusy, setWorkshopDnsBusy] = useState(false);
+
+  // 网络模块 / 网络加速子模块：后端持有当前优选 IP，前端只做展示与触发；测速中轮询状态
   const [network, setNetwork] = useState<NetworkAccelerationStatus | null>(null);
   const [networkBusy, setNetworkBusy] = useState(false);
   const [networkMode, setNetworkMode] = useState<NetworkAccelerationMode>(
@@ -240,6 +259,11 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
   useEffect(() => {
     setWorkshopSource(config.workshopDataSource ?? "laoyutang");
   }, [config.workshopDataSource]);
+
+  useEffect(() => {
+    setWorkshopDnsMode(config.workshopDnsMode ?? "system");
+    setWorkshopDnsCustom(config.workshopDnsCustomAddress ?? "");
+  }, [config.workshopDnsMode, config.workshopDnsCustomAddress]);
 
   useEffect(() => {
     let alive = true;
@@ -425,6 +449,34 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
       onNotify("切换工坊数据源失败：" + (e instanceof Error ? e.message : String(e)));
     } finally {
       setWorkshopSourceBusy(false);
+    }
+  }
+
+  /** 保存工坊 DNS：自定义模式先做非空检查，地址格式由后端统一校验 */
+  async function saveWorkshopDnsSetting() {
+    const custom = workshopDnsCustom.trim();
+    if (workshopDnsMode === "custom" && !custom) {
+      onNotify("请输入自定义 DNS 地址");
+      return;
+    }
+    setWorkshopDnsBusy(true);
+    try {
+      await saveWorkshopDns(workshopDnsMode, custom);
+      onConfigChange({
+        workshopDnsMode,
+        workshopDnsCustomAddress: custom,
+      });
+      const label =
+        workshopDnsMode === "system"
+          ? "系统 DNS"
+          : workshopDnsMode === "custom"
+            ? custom
+            : WORKSHOP_DNS_SERVER[workshopDnsMode];
+      onNotify(`工坊 DNS 已切换为 ${label}，下一次工坊请求立即生效`);
+    } catch (e) {
+      onNotify("保存工坊 DNS 失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setWorkshopDnsBusy(false);
     }
   }
 
@@ -895,50 +947,78 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
           />
         </Panel>
 
-        {/* 工坊数据源：后端工厂按这里的值选择 IWorkshopDataSource 实现 */}
+        {/* 工坊：创意工坊相关设置的入口，数据源是其中一个子模块 */}
         <Panel padded className="gap-4 p-6">
           <div className="flex items-start gap-3">
             <span className="tile h-10 w-10 text-[var(--violet)]">
               <Icon name="layers" size={19} />
             </span>
             <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold text-ink">工坊数据源</h2>
+              <h2 className="text-[15px] font-semibold text-ink">工坊</h2>
               <p className="mt-1 text-[12px] leading-relaxed text-dim">
-                选择工坊列表、链接解析和详情使用的数据源。切换后下一次请求立即生效，不需要重启。
+                集中管理创意工坊相关的访问设置；当前包含数据源选择。
               </p>
             </div>
           </div>
 
-          <ChoiceRow
-            title="当前来源"
-            desc="老唐镜像走 Steam 兼容接口；ZHR 镜像索引范围较小，作为备用来源。"
-            value={workshopSource}
-            options={[
-              { value: "laoyutang", label: "老唐镜像", hint: "Steam 兼容接口，图片仍走本工具加速" },
-              { value: "zhrradiant", label: "ZHR 镜像", hint: "备用来源，图片自带加速" },
-            ]}
-            onChange={(next) => void changeWorkshopSource(next)}
-          />
+          <div className="glass-soft flex flex-col gap-4 p-4">
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--violet)]">
+                <Icon name="server" size={13} />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-[13px] font-semibold text-ink">数据源</h3>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-dim">
+                  选择工坊列表、链接解析和详情使用的数据源。切换后下一次请求立即生效，不需要重启。
+                </p>
+              </div>
+            </div>
 
-          <p className="text-[10.5px] leading-relaxed text-faint">
-            ZHR 的预览图已经由该站点加速，本工具不会再套用优选 IP；工坊文件下载仍使用网络加速设置。
-            两个来源的索引总量与排序口径不同，切换后列表内容可能变化。
-          </p>
+            <ChoiceRow
+              title="当前来源"
+              desc="老唐镜像走 Steam 兼容接口；ZHR 镜像索引范围较小，作为备用来源。"
+              value={workshopSource}
+              options={[
+                { value: "laoyutang", label: "老唐镜像", hint: "Steam 兼容接口，图片仍走本工具加速" },
+                { value: "zhrradiant", label: "ZHR 镜像", hint: "备用来源，图片自带加速" },
+              ]}
+              onChange={(next) => void changeWorkshopSource(next)}
+            />
+
+            <p className="text-[10.5px] leading-relaxed text-faint">
+              ZHR 的预览图已经由该站点加速，本工具不会再套用优选 IP；工坊文件下载仍使用网络加速设置。
+              两个来源的索引总量与排序口径不同，切换后列表内容可能变化。
+            </p>
+          </div>
         </Panel>
 
-        {/* 网络加速：只改写 Steam 图片/文件 CDN 的直连 IP，不做系统代理 */}
+        {/* 网络：本工具所有网络访问能力的入口，网络加速是其中一个子模块 */}
         <Panel padded className="gap-4 p-6">
           <div className="flex items-start gap-3">
             <span className="tile h-10 w-10 text-[var(--info)]">
               <Icon name="globe" size={19} />
             </span>
             <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold text-ink">网络加速</h2>
+              <h2 className="text-[15px] font-semibold text-ink">网络</h2>
               <p className="mt-1 text-[12px] leading-relaxed text-dim">
-                为 Steam 创意工坊的图片和文件下载优选 CDN 边缘 IP，只改写连接目标，不改域名、证书与系统代理。
+                集中管理本工具用到的网络访问能力；当前包含 Steam 工坊 CDN 优选与工坊 DNS 解析。
               </p>
             </div>
           </div>
+
+          <div className="flex flex-col gap-3">
+            <div className="glass-soft flex flex-col gap-4 p-4">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--info)]">
+                  <Icon name="refresh" size={13} />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-semibold text-ink">网络加速</h3>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-dim">
+                    为 Steam 创意工坊的图片和文件下载优选 CDN 边缘 IP，只改写连接目标，不改域名、证书与系统代理。
+                  </p>
+                </div>
+              </div>
 
           <ToggleRow
             title="开启优选 IP 加速"
@@ -1037,8 +1117,93 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
           {network?.lastError && <div className="note note-danger">{network.lastError}</div>}
 
           <p className="text-[10.5px] leading-relaxed text-faint">
-            只作用于本工具的工坊图片与文件下载，不影响 Steam 客户端、游戏下载、浏览器或普通直链。
+            网络加速只作用于本工具的工坊图片与文件下载，不影响 Steam 客户端、游戏下载、浏览器或普通直链。
           </p>
+            </div>
+
+          {/* 工坊 DNS：只影响工坊 API 域名解析，与上面的 CDN 优选 IP 是两层能力 */}
+          <div className="glass-soft flex flex-col gap-4 p-4">
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--info)]">
+                <Icon name="search" size={13} />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-[13px] font-semibold text-ink">工坊 DNS</h3>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-dim">
+                  为工坊列表、详情和链接解析选择 DNS；对当前选中的工坊数据源生效，不修改 Windows 系统 DNS。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-semibold text-ink">DNS 服务器</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-faint">
+                  工坊页面打不开、列表或详情加载失败时，可以换一个公共 DNS 试试。
+                </p>
+              </div>
+              <select
+                className="field w-full min-w-0 sm:w-[230px]"
+                value={workshopDnsMode}
+                disabled={workshopDnsBusy}
+                onChange={(event) => setWorkshopDnsMode(event.currentTarget.value as WorkshopDnsMode)}
+                aria-label="工坊 DNS 模式"
+              >
+                <option value="system">系统 DNS（跟随 Windows）</option>
+                <option value="dnspod">腾讯 DNS · 119.29.29.29</option>
+                <option value="alidns">阿里 DNS · 223.5.5.5</option>
+                <option value="custom">自定义 DNS</option>
+              </select>
+            </div>
+
+            {workshopDnsMode === "custom" && (
+              <div className="flex flex-col gap-2 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+                <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="workshop-dns-custom">
+                  自定义 DNS 地址
+                </label>
+                <input
+                  id="workshop-dns-custom"
+                  className="field font-mono"
+                  value={workshopDnsCustom}
+                  disabled={workshopDnsBusy}
+                  onChange={(event) => setWorkshopDnsCustom(event.currentTarget.value)}
+                  placeholder="例如 119.29.29.29 或 2400:3200::1"
+                  aria-label="自定义工坊 DNS 地址"
+                  spellCheck={false}
+                />
+                <p className="text-[10.5px] leading-relaxed text-faint">
+                  只接受单个 IPv4 或 IPv6 地址，不要填写域名、端口或协议前缀。
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="min-w-0 text-[11px] leading-relaxed text-faint">
+                当前保存：
+                <span className="ml-1 font-mono text-[11px] text-dim">
+                  {config.workshopDnsMode === "custom" && !config.workshopDnsCustomAddress
+                    ? "未填写"
+                    : config.workshopDnsMode === "custom"
+                      ? config.workshopDnsCustomAddress
+                      : WORKSHOP_DNS_SERVER[config.workshopDnsMode ?? "system"]}
+                </span>
+              </p>
+              <GlassButton
+                size="sm"
+                variant="primary"
+                disabled={workshopDnsBusy}
+                onClick={() => void saveWorkshopDnsSetting()}
+              >
+                {workshopDnsBusy ? "保存中…" : "保存 DNS"}
+              </GlassButton>
+            </div>
+
+            <p className="text-[10.5px] leading-relaxed text-faint">
+              保存后下一次工坊请求立即生效，已打开的页面不会自动刷新；所选 DNS 不可用时不会自动切换。
+              图片加载和 Mod 文件下载仍使用上面的网络加速设置。
+            </p>
+          </div>
+          </div>
         </Panel>
 
         {/* 界面设置：只影响前端显示，不写后端配置 */}
