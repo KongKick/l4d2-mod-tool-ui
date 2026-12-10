@@ -1,4 +1,5 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   DOWNLOAD_STREAM_URL,
   downloadWorkshopItems,
@@ -7,6 +8,7 @@ import {
   listMods,
   listWorkshop,
   parseWorkshop,
+  translateWorkshopText,
   type DownloadTask,
   type DownloadTaskStatus,
   type WorkshopDetailView,
@@ -14,6 +16,7 @@ import {
   type WorkshopGroup,
   type WorkshopItem,
   type WorkshopListItem,
+  type WorkshopTranslateResult,
   workshopImageUrl,
 } from "../api";
 import { Icon, type IconName } from "./Icon";
@@ -27,6 +30,32 @@ function fallbackOrigin(): DOMRect {
   return new DOMRect(window.innerWidth * 0.55, window.innerHeight * 0.3, 0, 0);
 }
 
+/** 详情页退场动画时长，需与 index.css 的 workshop-detail-out / 列表回场动画保持一致 */
+const DETAIL_CLOSE_ANIMATION_MS = 220;
+
+/** 列表封面与详情头图共用的 View Transition 名称 */
+const SHARED_COVER_TRANSITION = "workshop-shared-cover";
+
+type SharedViewTransition = {
+  finished: Promise<void>;
+  ready: Promise<void>;
+  updateCallbackDone: Promise<void>;
+  skipTransition: () => void;
+};
+
+type DocumentWithViewTransition = Document & {
+  startViewTransition?: (callback: () => void | Promise<void>) => SharedViewTransition;
+};
+
+/** 共享元素过渡依赖 View Transitions API；不支持时继续走原有的淡入缩放 */
+function supportsSharedViewTransition(): boolean {
+  return typeof (document as DocumentWithViewTransition).startViewTransition === "function";
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 interface Props {
   onNotify: (msg: string) => void;
   onDownloaded?: () => void;
@@ -38,6 +67,8 @@ interface Props {
   onFocusHandled?: () => void;
   /** 当前工坊数据源；ZHR 接口不支持按物品/合集筛选 */
   dataSource?: WorkshopDataSource;
+  /** 是否在打开详情后自动翻译标题与描述；来自设置页 */
+  translateEnabled?: boolean;
 }
 
 const SORTS = [
@@ -225,7 +256,15 @@ function DownloadAction({
   );
 }
 
-export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId, onFocusHandled, dataSource = "laoyutang" }: Props) {
+export function WorkshopPanel({
+  onNotify,
+  onDownloaded,
+  onOpenDownloads,
+  focusId,
+  onFocusHandled,
+  dataSource = "laoyutang",
+  translateEnabled = true,
+}: Props) {
   const [mode, setMode] = useState<"browse" | "link">("browse");
 
   // 浏览
@@ -244,8 +283,32 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
   const [activePreview, setActivePreview] = useState<string | null>(null);
   /** 详情来自列表点击时带上浏览/订阅/收藏，用于详情页统计；从 Mod 列表跳转时为 null */
   const [detailSource, setDetailSource] = useState<WorkshopListItem | null>(null);
+  /** 详情自动翻译结果：null 表示显示原文；标题与描述分开回退 */
+  const [translatedTitle, setTranslatedTitle] = useState<string | null>(null);
+  const [translatedDescription, setTranslatedDescription] = useState<string | null>(null);
+  const [detailTranslationLoading, setDetailTranslationLoading] = useState(false);
+  const [detailTranslationError, setDetailTranslationError] = useState<string | null>(null);
+  /** 详情页正在播放退场动画；动画结束后才真正卸载，让返回列表有过渡 */
+  const [detailClosing, setDetailClosing] = useState(false);
+  /** 详情是否通过共享元素打开；保持 is-shared 防止过渡结束后补播详情层入场动画 */
+  const [sharedTransitionActive, setSharedTransitionActive] = useState(false);
+  /** 从列表卡片进入时，以卡片中心作为详情放大的原点，让两层有空间关联 */
+  const [detailOrigin, setDetailOrigin] = useState<{ x: number; y: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const detailHeroRef = useRef<HTMLDivElement | null>(null);
+  const sharedTransitionBusyRef = useRef(false);
+  const sharedTransitionRef = useRef<SharedViewTransition | null>(null);
+  const lastOpenedIdRef = useRef<string | null>(null);
   const listSeqRef = useRef(0);
   const loadingRef = useRef(false);
+  /** 列表滚动容器与返回时的位置记忆 */
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const listScrollTopRef = useRef(0);
+  const restoreListScrollRef = useRef(false);
+  /** 详情请求与翻译请求各用一个序号，快速切换 Mod 时丢弃旧响应 */
+  const detailSeqRef = useRef(0);
+  const translationSeqRef = useRef(0);
+  const detailCloseTimerRef = useRef<number | null>(null);
 
   // 链接下载
   const [input, setInput] = useState("");
@@ -273,6 +336,17 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
   onFocusHandledRef.current = onFocusHandled;
   const lastFocusRef = useRef<string | null>(null);
   const taskStatusRef = useRef<Record<string, DownloadTaskStatus>>({});
+
+  // 组件卸载时取消退场定时器与未完成的 View Transition
+  useEffect(() => {
+    return () => {
+      if (detailCloseTimerRef.current !== null) {
+        window.clearTimeout(detailCloseTimerRef.current);
+      }
+      sharedTransitionRef.current?.skipTransition();
+      sharedTransitionRef.current = null;
+    };
+  }, []);
 
   /** 扫描 addons 目录，收集以工坊 ID 命名的 vpk；扫描失败时退回任务记录判定 */
   const refreshDiskWorkshopIds = useCallback(async () => {
@@ -401,11 +475,31 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
 
   function handleGridScroll(event: React.UIEvent<HTMLDivElement>) {
     const el = event.currentTarget;
+    listScrollTopRef.current = el.scrollTop;
     if (loadingList || !hasMore) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 320) {
       void loadList(page + 1, false);
     }
   }
+
+  /** 打开详情前记下列表位置；返回时列表容器会重新挂载 */
+  function rememberListScroll() {
+    const el = listScrollRef.current;
+    if (el) {
+      listScrollTopRef.current = el.scrollTop;
+    }
+    restoreListScrollRef.current = true;
+  }
+
+  // 列表现在保持挂载，这里仍作为兜底：如果列表容器被重建，返回后在同一帧恢复 scrollTop
+  useLayoutEffect(() => {
+    if (detail || detailLoading || detailClosing || !restoreListScrollRef.current) return;
+    restoreListScrollRef.current = false;
+    const el = listScrollRef.current;
+    if (el) {
+      el.scrollTop = listScrollTopRef.current;
+    }
+  }, [detail, detailLoading, detailClosing]);
 
   function resetBrowse() {
     setQueryInput("");
@@ -416,10 +510,188 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
     setReloadKey((key) => key + 1);
   }
 
-  function closeDetail() {
+  /** 退场动画结束后再清空详情，避免返回列表时整块内容瞬间消失 */
+  function resetDetailState() {
     setDetail(null);
+    setDetailLoading(false);
+    setDetailClosing(false);
+    setSharedTransitionActive(false);
     setActivePreview(null);
     setDetailSource(null);
+    setTranslatedTitle(null);
+    setTranslatedDescription(null);
+    setDetailTranslationLoading(false);
+    setDetailTranslationError(null);
+    lastOpenedIdRef.current = null;
+    restoreListScrollRef.current = true;
+  }
+
+  /** 清理可能还在运行的退场定时器，打开新详情前调用 */
+  function cancelDetailCloseTimer() {
+    if (detailCloseTimerRef.current !== null) {
+      window.clearTimeout(detailCloseTimerRef.current);
+      detailCloseTimerRef.current = null;
+    }
+  }
+
+  function closeDetail() {
+    // 已经在退场中或共享元素过渡执行中时忽略重复点击
+    if (detailCloseTimerRef.current !== null || sharedTransitionBusyRef.current) return;
+
+    const id = detail?.rootId ?? detailSource?.publishedFileId ?? lastOpenedIdRef.current;
+    const hero = detailHeroRef.current;
+    const root = rootRef.current;
+    const card =
+      id && root
+        ? Array.from(root.querySelectorAll<HTMLElement>("[data-workshop-id]")).find(
+            (element) => element.dataset.workshopId === id,
+          ) ?? null
+        : null;
+    const cover = card?.querySelector<HTMLElement>("[data-workshop-cover]") ?? null;
+    const doc = document as DocumentWithViewTransition;
+    const startViewTransition = doc.startViewTransition;
+
+    // 有起点卡片和详情头图时，用原生 View Transition 让封面连续缩回卡片
+    if (hero && cover && startViewTransition && !prefersReducedMotion()) {
+      detailSeqRef.current += 1;
+      translationSeqRef.current += 1;
+      sharedTransitionBusyRef.current = true;
+      setSharedTransitionActive(true);
+      hero.style.setProperty("view-transition-name", SHARED_COVER_TRANSITION);
+
+      const transition = startViewTransition.call(doc, () => {
+        hero.style.removeProperty("view-transition-name");
+        cover.style.setProperty("view-transition-name", SHARED_COVER_TRANSITION);
+        flushSync(() => {
+          resetDetailState();
+        });
+      });
+      sharedTransitionRef.current = transition;
+      transition.finished
+        .finally(() => {
+          cover.style.removeProperty("view-transition-name");
+          hero.style.removeProperty("view-transition-name");
+          sharedTransitionRef.current = null;
+          sharedTransitionBusyRef.current = false;
+        })
+        .catch(() => {});
+      return;
+    }
+
+    detailSeqRef.current += 1;
+    translationSeqRef.current += 1;
+    setSharedTransitionActive(false);
+    setDetailClosing(true);
+    const exitDelay = prefersReducedMotion() ? 0 : DETAIL_CLOSE_ANIMATION_MS;
+    detailCloseTimerRef.current = window.setTimeout(() => {
+      detailCloseTimerRef.current = null;
+      resetDetailState();
+    }, exitDelay);
+  }
+
+  /** 详情字段翻译：网络异常也转为 null，让另一个字段的译文仍能显示 */
+  async function translateDetailField(text: string): Promise<WorkshopTranslateResult | null> {
+    if (!text.trim()) return null;
+    try {
+      return await translateWorkshopText(text);
+    } catch (e) {
+      return {
+        text,
+        translated: false,
+        provider: "",
+        sourceLang: "",
+        targetLang: "",
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }
+
+  /**
+   * 详情自动翻译：标题与描述并行请求，任一失败只回退该字段。
+   *
+   * @param data       详情数据
+   * @param requestSeq 发起翻译时的详情请求序号，用于快速切换 Mod 时丢弃旧译文
+   */
+  async function translateDetail(data: WorkshopDetailView, requestSeq: number) {
+    const titleText = (data.main.title || "").trim();
+    const descriptionText = cleanDescription(data.main.description);
+    if (!titleText && !descriptionText) return;
+
+    const seq = ++translationSeqRef.current;
+    setDetailTranslationLoading(true);
+    setDetailTranslationError(null);
+    try {
+      const [titleResult, descriptionResult] = await Promise.all([
+        translateDetailField(titleText),
+        translateDetailField(descriptionText),
+      ]);
+      // 用户已经切到另一个 Mod 时，旧译文不能覆盖新详情
+      if (seq !== translationSeqRef.current || requestSeq !== detailSeqRef.current) return;
+
+      if (titleResult?.translated) {
+        setTranslatedTitle(titleResult.text);
+      }
+      if (descriptionResult?.translated) {
+        setTranslatedDescription(descriptionResult.text);
+      }
+      const error = titleResult?.error || descriptionResult?.error || null;
+      setDetailTranslationError(error);
+    } finally {
+      if (seq === translationSeqRef.current && requestSeq === detailSeqRef.current) {
+        setDetailTranslationLoading(false);
+      }
+    }
+  }
+
+  /**
+   * 同步准备详情页骨架：先把列表项封面放进详情头图，再等接口返回正文。
+   * 共享元素过渡必须在新旧两个视图里都能立刻找到封面，所以这一步不能等请求。
+   *
+   * @returns 本次详情请求序号
+   */
+  function prepareDetailOpen(
+    id: string,
+    from?: WorkshopListItem,
+    origin?: { x: number; y: number } | null,
+  ): number {
+    cancelDetailCloseTimer();
+    setDetailClosing(false);
+    setDetailOrigin(origin ?? null);
+    rememberListScroll();
+    lastOpenedIdRef.current = id;
+    const requestSeq = ++detailSeqRef.current;
+    translationSeqRef.current += 1;
+    setDetail(null);
+    setActivePreview(null);
+    setDetailSource(from ?? null);
+    setTranslatedTitle(null);
+    setTranslatedDescription(null);
+    setDetailTranslationLoading(false);
+    setDetailTranslationError(null);
+    setDetailLoading(true);
+    return requestSeq;
+  }
+
+  /** 拉取详情正文；详情头图在请求期间已经使用列表封面占位 */
+  async function loadDetail(id: string, requestSeq: number) {
+    try {
+      const data = await getWorkshopDetail(id);
+      if (requestSeq !== detailSeqRef.current) return;
+      setDetail(data);
+      setActivePreview(data.previews[0] || data.main.previewUrl || null);
+      if (translateEnabled) {
+        // 不阻塞详情首屏：原文先显示，译文返回后替换
+        void translateDetail(data, requestSeq);
+      }
+    } catch (e) {
+      if (requestSeq !== detailSeqRef.current) return;
+      setDetailSource(null);
+      onNotify("详情加载失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      if (requestSeq === detailSeqRef.current) {
+        setDetailLoading(false);
+      }
+    }
   }
 
   /**
@@ -427,26 +699,96 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
    *
    * @param id    工坊 ID
    * @param from  列表点击时传入的列表项，用于补充浏览/订阅/收藏统计
+   * @param origin 点击卡片中心相对面板的坐标；无坐标时按中心缩放
    */
-  async function openDetailById(id: string, from?: WorkshopListItem) {
-    setDetail(null);
-    setActivePreview(null);
-    setDetailSource(from ?? null);
-    setDetailLoading(true);
-    try {
-      const data = await getWorkshopDetail(id);
-      setDetail(data);
-      setActivePreview(data.previews[0] || data.main.previewUrl || null);
-    } catch (e) {
-      setDetailSource(null);
-      onNotify("详情加载失败：" + (e instanceof Error ? e.message : String(e)));
-    } finally {
-      setDetailLoading(false);
-    }
+  async function openDetailById(
+    id: string,
+    from?: WorkshopListItem,
+    origin?: { x: number; y: number } | null,
+  ) {
+    // 上一次详情还在退场时，直接取消退场并复用同一层，避免重新挂载造成闪烁
+    const requestSeq = prepareDetailOpen(id, from, origin);
+    await loadDetail(id, requestSeq);
   }
 
-  async function openDetail(item: WorkshopListItem) {
-    await openDetailById(item.publishedFileId, item);
+  /** 原生共享元素打开：卡片封面 → 详情头图，详情层其余内容只做淡入 */
+  function openDetailWithSharedCover(
+    item: WorkshopListItem,
+    cover: HTMLElement,
+    origin: { x: number; y: number } | null,
+  ) {
+    if (sharedTransitionBusyRef.current) return;
+    const doc = document as DocumentWithViewTransition;
+    const startViewTransition = doc.startViewTransition;
+    if (!startViewTransition) {
+      void openDetailById(item.publishedFileId, item, origin);
+      return;
+    }
+
+    cancelDetailCloseTimer();
+    sharedTransitionBusyRef.current = true;
+    setSharedTransitionActive(true);
+    cover.style.setProperty("view-transition-name", SHARED_COVER_TRANSITION);
+
+    let requestSeq = 0;
+    const transition = startViewTransition.call(doc, () => {
+      cover.style.removeProperty("view-transition-name");
+      flushSync(() => {
+        requestSeq = prepareDetailOpen(item.publishedFileId, item, origin);
+      });
+      detailHeroRef.current?.style.setProperty(
+        "view-transition-name",
+        SHARED_COVER_TRANSITION,
+      );
+    });
+    sharedTransitionRef.current = transition;
+
+    // updateCallback 执行完之后再发请求，避免详情请求等待快照生成
+    transition.updateCallbackDone
+      .then(() => {
+        if (requestSeq > 0 && requestSeq === detailSeqRef.current) {
+          void loadDetail(item.publishedFileId, requestSeq);
+        }
+      })
+      .catch(() => {
+        if (requestSeq > 0 && requestSeq === detailSeqRef.current) {
+          void loadDetail(item.publishedFileId, requestSeq);
+        } else if (requestSeq === 0) {
+          setSharedTransitionActive(false);
+          sharedTransitionBusyRef.current = false;
+          void openDetailById(item.publishedFileId, item, origin);
+        }
+      });
+
+    transition.finished
+      .finally(() => {
+        detailHeroRef.current?.style.removeProperty("view-transition-name");
+        cover.style.removeProperty("view-transition-name");
+        sharedTransitionRef.current = null;
+        sharedTransitionBusyRef.current = false;
+        // 这里不关闭 is-shared：详情层和正文已经入场，再触发 CSS 动画会补播一次
+      })
+      .catch(() => {});
+  }
+
+  function openDetail(item: WorkshopListItem, event?: React.MouseEvent<HTMLElement>) {
+    let origin: { x: number; y: number } | null = null;
+    const root = rootRef.current;
+    if (event && root) {
+      const cardRect = event.currentTarget.getBoundingClientRect();
+      const panel = root.getBoundingClientRect();
+      origin = {
+        x: cardRect.left + cardRect.width / 2 - panel.left,
+        y: cardRect.top + cardRect.height / 3 - panel.top,
+      };
+    }
+
+    const cover = event?.currentTarget.querySelector<HTMLElement>("[data-workshop-cover]") ?? null;
+    if (cover && !prefersReducedMotion() && supportsSharedViewTransition()) {
+      openDetailWithSharedCover(item, cover, origin);
+      return;
+    }
+    void openDetailById(item.publishedFileId, item, origin);
   }
 
   // 从 Mod 列表跳转进来时自动打开对应详情；触发后通知外部清空 focusId
@@ -703,7 +1045,9 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
   const activeCount = tasks.filter(
     (task) => task.status === "pending" || task.status === "downloading",
   ).length;
-  const detailPreview = detail ? activePreview || detail.previews[0] || detail.main.previewUrl : "";
+  const detailPreview = detail
+    ? activePreview || detail.previews[0] || detail.main.previewUrl || detailSource?.previewUrl || ""
+    : detailSource?.previewUrl || "";
 
   /** 清洗工坊描述：去掉 HTML / BBCode 标签与多余空白，保留可读纯文本 */
   function cleanDescription(raw: string): string {
@@ -728,13 +1072,17 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
    * 页面仍是本项目的毛玻璃风格，数据与配色全部走主题 token。
    */
   function renderDetailPage() {
-    const title = detail?.main.title || (detail ? `工坊 #${detail.rootId}` : "工坊详情");
+    const detailId = detail?.rootId ?? detailSource?.publishedFileId;
+    const originalTitle =
+      detail?.main.title || detailSource?.title || (detailId ? `工坊 #${detailId}` : "工坊详情");
+    const title = translatedTitle || originalTitle;
+    const descriptionText = translatedDescription ?? (detail ? cleanDescription(detail.main.description) : "");
     const stats: { label: string; value: string }[] = [
       { label: "点击", value: detailSource ? formatNumber(detailSource.views) : "—" },
       { label: "订阅", value: detailSource ? formatNumber(detailSource.subscriptions) : "—" },
       { label: "收藏", value: detailSource ? formatNumber(detailSource.favorited) : "—" },
       { label: "大小", value: detail ? formatBytes(detail.main.fileSize) : "—" },
-      { label: "工坊 ID", value: detail?.rootId ?? "—" },
+      { label: "工坊 ID", value: detailId ?? "—" },
     ];
     const childItems = detail
       ? detail.items.filter((_, index) => !(detail.main.fileType === 2 && index === 0))
@@ -744,17 +1092,13 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
       <Panel className="h-full">
         <PanelHeader
           title={title}
-          meta={detail ? <span>#{detail.rootId}</span> : undefined}
+          meta={detailId ? <span>#{detailId}</span> : undefined}
           actions={
             <>
-              <GlassButton size="sm" onClick={closeDetail}>
-                <Icon name="chevron" size={13} className="rotate-180" />
-                返回列表
-              </GlassButton>
-              {detail && (
+              {detailId && (
                 <a
                   className="btn btn-glass btn-sm"
-                  href={`https://steamcommunity.com/sharedfiles/filedetails/?id=${detail.rootId}`}
+                  href={`https://steamcommunity.com/sharedfiles/filedetails/?id=${detailId}`}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -762,59 +1106,95 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                   在浏览器打开
                 </a>
               )}
+              <GlassButton size="sm" onClick={closeDetail}>
+                <Icon name="chevron" size={13} className="rotate-180" />
+                返回列表
+              </GlassButton>
             </>
           }
         />
 
-        {detailLoading || !detail ? (
-          <div className="grid min-h-0 flex-1 place-items-center text-[12px] text-faint">
-            <span className="flex items-center gap-2">
-              <Icon name="refresh" size={13} className="animate-spin" />
-              正在加载详情…
-            </span>
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-            <div className="flex flex-col gap-3 lg:flex-row">
-              {/* 左：主图 + 缩略图 */}
-              <div className="min-w-0 lg:w-[56%]">
-                <div className="overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]">
-                  {detailPreview ? (
-                    <img
-                      className="aspect-[16/10] w-full object-cover"
-                      src={workshopImageUrl(detailPreview)}
-                      alt={detail.main.title}
-                    />
-                  ) : (
-                    <div className="grid aspect-[16/10] w-full place-items-center text-[11.5px] text-faint">
-                      无预览图
-                    </div>
-                  )}
-                </div>
-                {detail.previews.length > 1 && (
-                  <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
-                    {detail.previews.map((url) => (
-                      <button
-                        key={url}
-                        className={cx(
-                          "h-12 w-20 shrink-0 overflow-hidden rounded-[6px] border transition-colors",
-                          url === detailPreview
-                            ? "border-[var(--accent)]"
-                            : "border-line opacity-70 hover:opacity-100",
-                        )}
-                        onClick={() => setActivePreview(url)}
-                      >
-                        <img className="h-full w-full object-cover" src={workshopImageUrl(url)} alt="" loading="lazy" />
-                      </button>
-                    ))}
+        <div
+          key={detailId ?? "loading"}
+          className="workshop-detail-body min-h-0 flex-1 space-y-3 overflow-y-auto p-3"
+        >
+          <div className="flex flex-col gap-3 lg:flex-row">
+            {/* 左：主图 + 缩略图。加载期间先用列表封面占位，共享元素才有落点 */}
+            <div className="min-w-0 lg:w-[56%]">
+              <div
+                ref={detailHeroRef}
+                className="workshop-detail-hero overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]"
+              >
+                {detailPreview ? (
+                  <img
+                    className="aspect-[16/10] w-full object-cover"
+                    src={workshopImageUrl(detailPreview)}
+                    alt={detail?.main.title || detailSource?.title || ""}
+                  />
+                ) : (
+                  <div className="grid aspect-[16/10] w-full place-items-center text-[11.5px] text-faint">
+                    无预览图
                   </div>
                 )}
               </div>
+              {detail && detail.previews.length > 1 && (
+                <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+                  {detail.previews.map((url) => (
+                    <button
+                      key={url}
+                      className={cx(
+                        "h-12 w-20 shrink-0 overflow-hidden rounded-[6px] border transition-colors",
+                        url === detailPreview
+                          ? "border-[var(--accent)]"
+                          : "border-line opacity-70 hover:opacity-100",
+                      )}
+                      onClick={() => setActivePreview(url)}
+                    >
+                      <img className="h-full w-full object-cover" src={workshopImageUrl(url)} alt="" loading="lazy" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
-              {/* 右：标题、统计、标签与下载 */}
+              {/* 右：标题、统计、标签与下载；详情返回前先显示骨架 */}
               <div className="glass-soft flex min-w-0 flex-1 flex-col gap-3 p-4">
+                {detailLoading || !detail ? (
+                  <div className="space-y-3" aria-label="正在加载详情">
+                    <div className="h-4 w-3/4 animate-pulse rounded bg-[var(--card-bg-soft)]" />
+                    <div className="h-3 w-1/2 animate-pulse rounded bg-[var(--card-bg-soft)]" />
+                    <div className="grid grid-cols-3 gap-2">
+                      {[0, 1, 2].map((index) => (
+                        <div
+                          key={index}
+                          className="h-14 animate-pulse rounded-[10px] border border-line bg-[var(--card-bg-soft)]"
+                        />
+                      ))}
+                    </div>
+                    <div className="h-20 animate-pulse rounded-[10px] border border-line bg-[var(--card-bg-soft)]" />
+                    <p className="flex items-center gap-2 pt-1 text-[11px] text-faint">
+                      <Icon name="refresh" size={12} className="animate-spin" />
+                      正在加载详情…
+                    </p>
+                  </div>
+                ) : (
+                  <>
                 <div className="min-w-0">
                   <h2 className="text-[16px] leading-snug font-semibold text-ink">{title}</h2>
+                  {detailTranslationLoading && (
+                    <p className="mt-1 flex items-center gap-1.5 text-[10.5px] text-faint">
+                      <Icon name="refresh" size={11} className="animate-spin" />
+                      正在翻译标题与描述…
+                    </p>
+                  )}
+                  {!detailTranslationLoading && detailTranslationError && (
+                    <p
+                      className="mt-1 text-[10.5px] leading-relaxed text-faint"
+                      title={detailTranslationError}
+                    >
+                      翻译未完成，失败部分已显示原文
+                    </p>
+                  )}
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-dim">
                     <span>作者：{detail.main.creator || "未知"}</span>
                     <span className="text-faint">·</span>
@@ -887,6 +1267,8 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                     </div>
                   )}
                 </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -936,27 +1318,34 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
               </section>
             )}
 
-            {/* Mod 介绍 */}
-            {cleanDescription(detail.main.description).length > 0 && (
+            {/* Mod 介绍：优先显示译文；翻译失败时 descriptionText 已是原文 */}
+            {descriptionText.length > 0 && (
               <section className="glass-soft p-4">
                 <h3 className="mb-2 text-[12.5px] font-semibold text-ink">Mod 介绍</h3>
                 <p className="text-[11.5px] leading-relaxed whitespace-pre-wrap text-dim">
-                  {cleanDescription(detail.main.description)}
+                  {descriptionText}
                 </p>
               </section>
             )}
           </div>
-        )}
       </Panel>
     );
   }
 
-  if (detail || detailLoading) {
-    return renderDetailPage();
-  }
+  const detailLayerVisible = detail !== null || detailLoading || detailClosing;
 
   return (
-    <Panel className="h-full">
+    <div ref={rootRef} className="relative h-full min-h-0">
+      {/* 详情打开时列表保持挂载，返回时不用重建 DOM，也能保留滚动位置 */}
+      <div
+        className={cx(
+          "workshop-list-layer h-full",
+          detailLayerVisible && !detailClosing && "is-covered",
+        )}
+        inert={detailLayerVisible ? true : undefined}
+        aria-hidden={detailLayerVisible ? true : undefined}
+      >
+        <Panel className="h-full">
         <PanelHeader
           title="创意工坊"
           meta={
@@ -1073,15 +1462,19 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
                 </GlassButton>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" onScroll={handleGridScroll}>
+              <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto pr-0.5" onScroll={handleGridScroll}>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(158px,1fr))] gap-2.5">
                   {items.map((item) => (
                     <button
                       key={item.publishedFileId}
+                      data-workshop-id={item.publishedFileId}
                       className="group overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] text-left transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] hover:bg-[var(--card-bg)]"
-                      onClick={() => openDetail(item)}
+                      onClick={(event) => openDetail(item, event)}
                     >
-                      <div className="relative aspect-[16/10] overflow-hidden bg-[var(--inset)]">
+                      <div
+                        data-workshop-cover
+                        className="relative aspect-[16/10] overflow-hidden bg-[var(--inset)]"
+                      >
                         {item.previewUrl ? (
                           <img
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
@@ -1162,5 +1555,24 @@ export function WorkshopPanel({ onNotify, onDownloaded, onOpenDownloads, focusId
           </div>
         )}
       </Panel>
+      </div>
+
+      {detailLayerVisible && (
+        <div
+          className={cx(
+            "workshop-detail-layer absolute inset-0 z-20 overflow-hidden rounded-[var(--radius-lg)]",
+            detailClosing ? "is-leaving" : "is-entering",
+            sharedTransitionActive && "is-shared",
+          )}
+          style={
+            detailOrigin
+              ? { transformOrigin: `${detailOrigin.x}px ${detailOrigin.y}px` }
+              : undefined
+          }
+        >
+          {renderDetailPage()}
+        </div>
+      )}
+    </div>
   );
 }

@@ -365,6 +365,7 @@ function App() {
             focusId={workshopFocus}
             onFocusHandled={() => setWorkshopFocus(null)}
             dataSource={config?.workshopDataSource ?? "laoyutang"}
+            translateEnabled={config?.workshopTranslateEnabled ?? true}
           />
         ) : view === "downloads" ? (
           <DownloadPanel onNotify={notify} onDownloaded={() => setRefreshKey((k) => k + 1)} />

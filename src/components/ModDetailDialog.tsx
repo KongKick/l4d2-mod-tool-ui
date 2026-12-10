@@ -141,7 +141,7 @@ function DetailBody({ detail }: { detail: ModDetail }) {
           ) : (
             <div className="flex h-[196px] flex-col items-center justify-center gap-2 text-center">
               <Icon name="image" size={22} className="text-faint" />
-              <span className="text-[11px] text-faint">VPK 内未找到预览图</span>
+              <span className="text-[11px] text-faint">未找到可用预览图</span>
             </div>
           )}
         </div>
@@ -150,6 +150,17 @@ function DetailBody({ detail }: { detail: ModDetail }) {
           <SectionTitle title="VPK 信息" />
           <div className="flex min-h-0 flex-1 flex-col gap-2.5 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] p-3">
             <InfoRow label="标题" value={detail.title || "无标题"} />
+            {detail.hasUpdate && (
+              <InfoRow
+                label="工坊更新"
+                value={
+                  <span className="inline-flex items-center gap-1 text-[var(--warn)]">
+                    <Icon name="alert" size={12} />
+                    工坊有新版本，当前仍是本地版本
+                  </span>
+                }
+              />
+            )}
             <div className="grid grid-cols-2 gap-3">
               <InfoRow label="作者" value={detail.author || "—"} />
               <InfoRow label="版本" value={detail.version || "—"} />

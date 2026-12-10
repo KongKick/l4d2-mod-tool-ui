@@ -1716,6 +1716,178 @@ input.checkbox:disabled {
   animation: toast-in 0.18s ease-out both;
 }
 
+/* 工坊列表 -> 详情：列表缩小并模糊后退，详情从下方轻微抬起，形成玻璃景深 */
+@keyframes workshop-detail-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes workshop-detail-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+}
+
+@keyframes workshop-detail-body-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.workshop-list-layer {
+  filter: none;
+  transform: none;
+  transform-origin: 50% 50%;
+  transition: opacity 0.18s ease-out;
+}
+
+/* 原生共享元素过渡时，列表只退场，不再整体模糊缩放，避免和封面抢焦点 */
+.workshop-list-layer.is-covered {
+  opacity: 0;
+  filter: none;
+  transform: none;
+  pointer-events: none;
+}
+
+.workshop-detail-layer.is-entering {
+  animation: workshop-detail-in 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.workshop-detail-layer.is-leaving {
+  pointer-events: none;
+  animation: workshop-detail-out 0.2s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* 共享封面由 View Transition 负责，详情层与正文不要再叠加自己的入场动画 */
+.workshop-detail-layer.is-shared,
+.workshop-detail-layer.is-shared .workshop-detail-body {
+  animation: none;
+}
+
+.workshop-detail-body {
+  animation: workshop-detail-body-in 0.18s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workshop-list-layer {
+    transition: none;
+  }
+
+  .workshop-detail-layer.is-entering,
+  .workshop-detail-layer.is-leaving,
+  .workshop-detail-body {
+    animation: none;
+  }
+}
+
+/* 工坊列表 -> 详情：封面共享元素，类似手机点开 App 的容器变换 */
+::view-transition-group(root) {
+  animation-duration: 0.32s;
+  animation-timing-function: ease;
+}
+
+::view-transition-old(root) {
+  animation: workshop-root-out 0.22s ease both;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: workshop-root-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  mix-blend-mode: normal;
+}
+
+::view-transition-group(workshop-shared-cover) {
+  animation-duration: 0.42s;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+::view-transition-image-pair(workshop-shared-cover) {
+  isolation: isolate;
+}
+
+::view-transition-old(workshop-shared-cover) {
+  animation: workshop-shared-cover-out 0.22s ease both;
+}
+
+::view-transition-new(workshop-shared-cover) {
+  animation: workshop-shared-cover-in 0.34s ease both;
+}
+
+@keyframes workshop-root-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes workshop-root-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes workshop-shared-cover-out {
+  to {
+    opacity: 0;
+    filter: blur(4px) brightness(0.9);
+  }
+}
+
+@keyframes workshop-shared-cover-in {
+  from {
+    opacity: 0;
+    filter: blur(5px) brightness(1.08);
+  }
+  to {
+    opacity: 1;
+    filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(root),
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  ::view-transition-group(workshop-shared-cover),
+  ::view-transition-old(workshop-shared-cover),
+  ::view-transition-new(workshop-shared-cover) {
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* 图片浏览器：遮罩淡入，面板沿用 animate-glass-in；减少动态效果时直接出现 */
+@keyframes image-viewer-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.image-viewer-backdrop {
+  animation: image-viewer-fade-in 0.16s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-viewer-backdrop {
+    animation: none;
+  }
+}
+
 /* 不确定态进度条：总数未知时来回滑动，避免看起来"卡住" */
 @keyframes progress-indeterminate {
   0% {

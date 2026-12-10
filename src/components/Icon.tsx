@@ -23,6 +23,7 @@ export type IconName =
   | "power"
   | "trash"
   | "plus"
+  | "minus"
   | "close"
   | "chevron"
   | "clock"
@@ -70,6 +71,7 @@ const PATHS: Record<IconName, string> = {
   power: "M12 4v7M7.5 6.8a7 7 0 1 0 9 0",
   trash: "M4.5 7h15M9.5 7V4.8h5V7M6.5 7l.9 12.2h9.2L17.5 7M10.5 10.5v6M13.5 10.5v6",
   plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
   chevron: "M9 6l6 6-6 6",
   clock: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 7.8V12l3 1.8",

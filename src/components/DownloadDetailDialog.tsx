@@ -11,6 +11,7 @@ import {
 import { cx } from "../lib/cx";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
+import { ImageViewer } from "./ImageViewer";
 import { Modal } from "./ui";
 
 /* ============================================================
@@ -22,6 +23,13 @@ import { Modal } from "./ui";
 interface Props {
   taskId: string;
   onClose: () => void;
+}
+
+/** 图片浏览器状态：保存点击时的图集快照，避免详情刷新把当前下标弄乱 */
+interface ViewerState {
+  title: string;
+  images: string[];
+  initialIndex: number;
 }
 
 const STATUS_LABEL: Record<DownloadTaskStatus, string> = {
@@ -128,21 +136,54 @@ export function DownloadDetailDialog({ taskId, onClose }: Props) {
 
 function DetailBody({ detail }: { detail: DownloadTaskDetail }) {
   const task = detail.task;
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
   const hasPreview = Boolean(detail.previewImage);
   // 远程封面统一走 workshopImageUrl：Steam 图片走后端优选 IP，ZHR 图片走后端带 Referer 转发
   const previewSrc = workshopImageUrl(detail.previewImage);
-  const gallery = detail.previews.filter((url) => url && url !== detail.previewImage);
+  // 去掉空值和重复项；图集顺序沿用后端返回顺序
+  const gallery = Array.from(
+    new Set(detail.previews.filter((url) => url && url !== detail.previewImage)),
+  );
+  const previewImages = detail.previewImage
+    ? Array.from(new Set([detail.previewImage, ...gallery]))
+    : gallery;
+
+  /** 从当前可见图集打开查看器；地址先统一代理，避免查看器直接请求 Steam 原图 */
+  function openViewer(rawImages: string[], rawUrl: string, viewerTitle: string) {
+    const unique = Array.from(new Set(rawImages.filter(Boolean)));
+    if (unique.length === 0) return;
+    setViewer({
+      title: viewerTitle,
+      images: unique.map((url) => workshopImageUrl(url)),
+      initialIndex: Math.max(0, unique.indexOf(rawUrl)),
+    });
+  }
+
   return (
     <div className="flex flex-col gap-4">
       {/* 预览图 + 元数据 */}
       <div className="grid grid-cols-[minmax(0,300px)_minmax(0,1fr)] gap-4">
         <div className="overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]">
           {hasPreview ? (
-            <img
-              src={previewSrc}
-              alt={`${task.title} 预览图`}
-              className="h-[196px] w-full object-contain"
-            />
+            <button
+              type="button"
+              className="group relative block h-[196px] w-full cursor-zoom-in overflow-hidden text-left focus-visible:outline-none focus-visible:shadow-[var(--glow)]"
+              onClick={() =>
+                openViewer(previewImages, detail.previewImage ?? "", "预览图")
+              }
+              aria-label={`查看 ${task.title || "下载任务"} 预览大图`}
+              aria-haspopup="dialog"
+              title="查看大图"
+            >
+              <img
+                src={previewSrc}
+                alt={`${task.title} 预览图`}
+                className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.015]"
+              />
+              <span className="glass-soft pointer-events-none absolute top-2 right-2 grid h-6 w-6 place-items-center rounded-[var(--radius-sm)] text-ink opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                <Icon name="eye" size={12} />
+              </span>
+            </button>
           ) : (
             <div className="flex h-[196px] flex-col items-center justify-center gap-2 text-center">
               <Icon name="image" size={22} className="text-faint" />
@@ -288,21 +329,58 @@ function DetailBody({ detail }: { detail: DownloadTaskDetail }) {
       {/* 工坊图集 */}
       {gallery.length > 0 && (
         <section>
-          <SectionTitle title="工坊图集" meta={`${gallery.length} 张`} />
+          <SectionTitle
+            title="工坊图集"
+            meta={`${gallery.length} 张`}
+            action={
+              gallery.length > 8 ? (
+                <button
+                  type="button"
+                  className="flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[var(--accent)] transition-colors hover:text-[var(--accent-hi)]"
+                  aria-haspopup="dialog"
+                  onClick={() => openViewer(gallery, gallery[0], "工坊图集")}
+                >
+                  <Icon name="eye" size={12} />
+                  查看全部 {gallery.length} 张
+                </button>
+              ) : undefined
+            }
+          />
           <div className="grid grid-cols-4 gap-2">
-            {gallery.slice(0, 8).map((url) => (
+            {gallery.slice(0, 8).map((url, index) => (
               <button
-                key={url}
+                key={`${url}-${index}`}
                 type="button"
-                className="overflow-hidden rounded-[var(--radius-sm)] border border-line bg-[var(--inset)] transition-colors hover:border-[color-mix(in_srgb,var(--accent)_45%,transparent)]"
-                title="在浏览器中查看原图"
-                onClick={() => void openExternal(url)}
+                className="group relative cursor-zoom-in overflow-hidden rounded-[var(--radius-sm)] border border-line bg-[var(--inset)] transition-colors hover:border-[color-mix(in_srgb,var(--accent)_45%,transparent)] focus-visible:outline-none focus-visible:shadow-[var(--glow)]"
+                title="查看大图"
+                aria-label={`查看工坊图集第 ${index + 1} 张`}
+                aria-haspopup="dialog"
+                onClick={() => openViewer(gallery, url, "工坊图集")}
               >
-                <img src={workshopImageUrl(url)} alt="工坊预览图" className="h-[86px] w-full object-cover" />
+                <img
+                  src={workshopImageUrl(url)}
+                  alt={`工坊预览图 ${index + 1}`}
+                  loading="lazy"
+                  className="h-[86px] w-full object-cover"
+                />
+                <span className="glass-soft pointer-events-none absolute top-1.5 right-1.5 grid h-5 w-5 place-items-center rounded-[var(--radius-sm)] text-ink opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <Icon name="eye" size={11} />
+                </span>
               </button>
             ))}
           </div>
         </section>
+      )}
+
+      {viewer && (
+        <ImageViewer
+          key={`${viewer.title}-${viewer.initialIndex}-${viewer.images.length}`}
+          images={viewer.images}
+          initialIndex={viewer.initialIndex}
+          title={viewer.title}
+          imageAlt={viewer.title}
+          onClose={() => setViewer(null)}
+        />
       )}
     </div>
   );
@@ -312,12 +390,23 @@ function DetailBody({ detail }: { detail: DownloadTaskDetail }) {
    局部基元：与 Mod 详情弹窗保持同一套视觉
    ============================================================ */
 
-function SectionTitle({ title, meta }: { title: string; meta?: string }) {
+function SectionTitle({
+  title,
+  meta,
+  action,
+}: {
+  title: string;
+  meta?: string;
+  action?: ReactNode;
+}) {
   return (
-    <div className="mb-1.5 flex items-baseline gap-2">
-      <span className="h-3 w-[3px] shrink-0 self-center rounded-full bg-[var(--accent)]" />
-      <h4 className="text-[12px] font-semibold tracking-[0.02em] text-ink">{title}</h4>
-      {meta && <span className="text-[10.5px] text-faint">{meta}</span>}
+    <div className="mb-1.5 flex items-center justify-between gap-2">
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="h-3 w-[3px] shrink-0 self-center rounded-full bg-[var(--accent)]" />
+        <h4 className="text-[12px] font-semibold tracking-[0.02em] text-ink">{title}</h4>
+        {meta && <span className="text-[10.5px] text-faint">{meta}</span>}
+      </div>
+      {action}
     </div>
   );
 }

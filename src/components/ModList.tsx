@@ -1554,6 +1554,11 @@ export function ModList({
                                 已隐藏
                               </span>
                             )}
+                            {mod.hasUpdate && (
+                              <span className="shrink-0 rounded-[4px] border border-[color-mix(in_srgb,var(--warn)_38%,transparent)] bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] px-1 py-px text-[9.5px] leading-none text-[var(--warn)]">
+                                可更新
+                              </span>
+                            )}
                           </div>
                           {mod.title && (
                             <span className="truncate font-mono text-[10.5px] text-faint">

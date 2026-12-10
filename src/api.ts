@@ -32,6 +32,12 @@ export interface AppConfig {
   addonDir: string | null;
   /** 回收站自动清理保留天数：0 表示永不自动清理 */
   recycleRetentionDays?: number;
+  /** 是否开启全局 HTTP 代理 */
+  networkProxyEnabled?: boolean;
+  /** HTTP 代理主机 */
+  networkProxyHost?: string;
+  /** HTTP 代理端口 */
+  networkProxyPort?: number;
   /** 是否开启 Steam CDN 优选 IP 加速 */
   workshopIpEnabled?: boolean;
   /** 优选模式：自动测速 / 手动固定 */
@@ -44,7 +50,42 @@ export interface AppConfig {
   workshopDnsMode?: WorkshopDnsMode;
   /** 自定义工坊 DNS 地址；仅 custom 模式使用 */
   workshopDnsCustomAddress?: string | null;
+  /** 是否开启工坊信息存储：下载工坊 Mod 时在 VPK 旁写 .meta */
+  workshopMetaEnabled?: boolean;
+  /** 是否开启 Mod 更新检测：按 24 小时周期检查带 .meta 的工坊 Mod */
+  workshopUpdateCheckEnabled?: boolean;
+  /** 上次成功更新检测时间，epoch 毫秒；null 表示从未检查 */
+  workshopLastUpdateCheck?: number | null;
+  /** 是否开启工坊翻译：打开工坊详情时自动翻译标题与描述 */
+  workshopTranslateEnabled?: boolean;
+  /** 工坊翻译服务商 */
+  workshopTranslateProvider?: WorkshopTranslateProvider;
+  /** 源语言：auto 表示自动检测 */
+  workshopTranslateSourceLang?: WorkshopTranslateLanguage;
+  /** 目标语言 */
+  workshopTranslateTargetLang?: WorkshopTranslateLanguage;
+  /** 自定义 AI 翻译 Base URL */
+  workshopTranslateCustomBaseUrl?: string | null;
+  /** 自定义 AI 翻译模型 ID */
+  workshopTranslateCustomModelId?: string | null;
+  /** 是否已保存自定义 AI API Key；后端不回传 Key */
+  workshopTranslateCustomApiKeySet?: boolean;
 }
+
+/** 工坊翻译服务商；值与后端 WorkshopTranslateProviderEnum 保持一致 */
+export type WorkshopTranslateProvider = "microsoft" | "yandex" | "custom";
+
+/** 工坊翻译语言；值与后端 WorkshopTranslateLanguageEnum 保持一致 */
+export type WorkshopTranslateLanguage =
+  | "auto"
+  | "zh-Hans"
+  | "en"
+  | "ja"
+  | "ko"
+  | "ru"
+  | "fr"
+  | "de"
+  | "es";
 
 /** 工坊数据源；值与后端 WorkshopDataSourceEnum 保持一致 */
 export type WorkshopDataSource = "laoyutang" | "zhrradiant";
@@ -54,6 +95,20 @@ export type WorkshopDnsMode = "system" | "dnspod" | "alidns" | "custom";
 
 /** 网络加速模式：auto 自动测速 / manual 手动固定 */
 export type NetworkAccelerationMode = "auto" | "manual";
+
+/** 全局 HTTP 代理状态 */
+export interface NetworkProxyStatus {
+  enabled: boolean;
+  host: string;
+  port: number;
+}
+
+/** 代理连通性测试结果 */
+export interface NetworkProxyTestResult {
+  ok: boolean;
+  latencyMs: number | null;
+  message: string;
+}
 
 /** 一条 Steam CDN 候选 IP 的测速结果 */
 export interface NetworkIpOption {
@@ -174,6 +229,10 @@ export interface ModInfo {
   author: string;
   version: string;
   desc: string;
+  /** 工坊 ID；没有 .meta 时为 null */
+  workshopId?: string | null;
+  /** 是否有工坊新版本；更新检测关闭或没有 .meta 时为 false */
+  hasUpdate?: boolean;
   /** VPK 解析失败原因；解析成功或未解析时为 null */
   parseError: string | null;
 }
@@ -416,9 +475,67 @@ export function saveWorkshopDns(mode: WorkshopDnsMode, customAddress = ""): Prom
   return apiPost<boolean>("/api/v1/toolConfig/workshopDns", { mode, customAddress });
 }
 
+/** 保存工坊数据设置：信息存储与 Mod 更新检测 */
+export function saveWorkshopData(metaEnabled: boolean, updateCheckEnabled: boolean): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/toolConfig/workshopData", { metaEnabled, updateCheckEnabled });
+}
+
+/** 保存工坊翻译设置；customApiKey 留空表示保留已保存的 Key */
+export function saveWorkshopTranslate(payload: {
+  enabled: boolean;
+  provider: WorkshopTranslateProvider;
+  sourceLang: WorkshopTranslateLanguage;
+  targetLang: WorkshopTranslateLanguage;
+  customBaseUrl: string;
+  customModelId: string;
+  customApiKey: string;
+}): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/toolConfig/workshopTranslate", payload);
+}
+
+/** Mod 更新检测结果；与后端 WorkshopUpdateCheckResponseDTO 一致 */
+export interface WorkshopUpdateCheckResult {
+  checked: boolean;
+  checkedCount: number;
+  updateCount: number;
+  unavailableCount: number;
+  failedCount: number;
+  files: string[];
+  checkedAt?: string | null;
+  checkedAtMillis?: number | null;
+  message?: string | null;
+}
+
+/** 立即执行一次 Mod 更新检测 */
+export function checkWorkshopUpdates(): Promise<WorkshopUpdateCheckResult> {
+  return apiPost<WorkshopUpdateCheckResult>("/api/v1/workshop/updates/check", {});
+}
+
 /** 读取 Steam CDN 优选 IP 当前状态与候选列表 */
 export function getNetworkAcceleration(): Promise<NetworkAccelerationStatus> {
   return apiGet<NetworkAccelerationStatus>("/api/v1/network/acceleration");
+}
+
+/** 读取全局 HTTP 代理设置 */
+export function getNetworkProxy(): Promise<NetworkProxyStatus> {
+  return apiGet<NetworkProxyStatus>("/api/v1/network/proxy");
+}
+
+/** 保存全局 HTTP 代理设置；保存后下一次出站请求立即使用新代理 */
+export function saveNetworkProxy(payload: {
+  enabled: boolean;
+  host: string;
+  port: number;
+}): Promise<NetworkProxyStatus> {
+  return apiPost<NetworkProxyStatus>("/api/v1/network/proxy", payload);
+}
+
+/** 测试候选代理是否能连通；不会修改已保存设置 */
+export function testNetworkProxy(payload: {
+  host: string;
+  port: number;
+}): Promise<NetworkProxyTestResult> {
+  return apiPost<NetworkProxyTestResult>("/api/v1/network/proxy/test", payload);
 }
 
 /** 保存网络加速设置；保存后后端会按新设置重新优选或切换固定 IP */
@@ -441,6 +558,9 @@ const STEAM_IMAGE_HOSTS = new Set(["cdn.steamusercontent.com", "images.steamuser
 /** zhrradiant 的图片已经由它的加速器处理，但加速器要求 ZHR Referer，需由本地后端透明转发 */
 const ZHR_IMAGE_ACCELERATOR_SUFFIX = ".zhrradiantcos.top";
 
+/** 工坊图片代理的缓存版本号：图片处理逻辑变更时递增，避免浏览器继续用旧的失败响应 */
+const WORKSHOP_IMAGE_CACHE_REV = "2";
+
 /**
  * 把 Steam 图片和 ZHR 加速图片换成后端代理地址。
  *
@@ -455,12 +575,12 @@ export function workshopImageUrl(url: string | null | undefined): string {
     // ZHR 的图片加速器拒绝无 Referer 的浏览器请求，交给本地后端补 Referer 透明转发；
     // 后端对该域名不读取优选 IP，只做直连，不会二次加速。
     if (host.endsWith(ZHR_IMAGE_ACCELERATOR_SUFFIX)) {
-      return `${API_BASE}/api/v1/workshop/image?url=${encodeURIComponent(url)}`;
+      return `${API_BASE}/api/v1/workshop/image?url=${encodeURIComponent(url)}&rev=${WORKSHOP_IMAGE_CACHE_REV}`;
     }
     if (parsed.protocol !== "https:" || !STEAM_IMAGE_HOSTS.has(host)) {
       return url;
     }
-    return `${API_BASE}/api/v1/workshop/image?url=${encodeURIComponent(url)}`;
+    return `${API_BASE}/api/v1/workshop/image?url=${encodeURIComponent(url)}&rev=${WORKSHOP_IMAGE_CACHE_REV}`;
   } catch {
     return url;
   }
@@ -844,6 +964,21 @@ export function listWorkshop(params: WorkshopListParams): Promise<WorkshopListRe
 
 export function getWorkshopDetail(id: string): Promise<WorkshopDetailView> {
   return apiGet<WorkshopDetailView>(`/api/v1/workshop/detail?id=${encodeURIComponent(id)}`);
+}
+
+/** 工坊翻译结果；translated=false 时 text 为原文 */
+export interface WorkshopTranslateResult {
+  text: string;
+  translated: boolean;
+  provider: string;
+  sourceLang: string;
+  targetLang: string;
+  error?: string | null;
+}
+
+/** 按设置页的服务商与语言翻译一段工坊文本；失败时后端返回原文 */
+export function translateWorkshopText(text: string): Promise<WorkshopTranslateResult> {
+  return apiPost<WorkshopTranslateResult>("/api/v1/workshop/translate", { text });
 }
 
 // ==================== 下载管理（公共模块） ====================

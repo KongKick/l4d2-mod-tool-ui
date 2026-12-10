@@ -10,15 +10,24 @@ import {
   getNetworkAcceleration,
   refreshNetworkAcceleration,
   saveNetworkAcceleration,
+  saveNetworkProxy,
+  testNetworkProxy,
   saveRecycleRetention,
+  saveWorkshopData,
+  checkWorkshopUpdates,
   saveWorkshopDataSource,
   saveWorkshopDns,
+  saveWorkshopTranslate,
   type AppConfig,
   type DataDirStatus,
   type NetworkAccelerationMode,
   type NetworkAccelerationStatus,
+  type NetworkProxyTestResult,
   type WorkshopDataSource,
   type WorkshopDnsMode,
+  type WorkshopTranslateLanguage,
+  type WorkshopTranslateProvider,
+  type WorkshopUpdateCheckResult,
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
@@ -160,6 +169,24 @@ const WORKSHOP_DNS_SERVER: Record<WorkshopDnsMode, string> = {
   custom: "自定义地址",
 };
 
+/** 工坊翻译目标语言；auto 只作为源语言，不出现在目标语言下拉框 */
+const TRANSLATE_TARGET_LANGUAGES: { value: WorkshopTranslateLanguage; label: string }[] = [
+  { value: "zh-Hans", label: "简体中文" },
+  { value: "en", label: "英语" },
+  { value: "ja", label: "日语" },
+  { value: "ko", label: "韩语" },
+  { value: "ru", label: "俄语" },
+  { value: "fr", label: "法语" },
+  { value: "de", label: "德语" },
+  { value: "es", label: "西班牙语" },
+];
+
+/** 工坊翻译源语言：自动检测放第一项，其余与目标语言相同 */
+const TRANSLATE_SOURCE_LANGUAGES: { value: WorkshopTranslateLanguage; label: string }[] = [
+  { value: "auto", label: "自动检测（推荐）" },
+  ...TRANSLATE_TARGET_LANGUAGES,
+];
+
 export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header, onOpenAbout }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   const { themes } = useTheme();
@@ -197,6 +224,44 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
   );
   const [workshopDnsBusy, setWorkshopDnsBusy] = useState(false);
 
+  // 工坊数据：信息存储写 .meta，更新检测依赖 .meta；检测只标记不自动下载
+  const [workshopMetaEnabled, setWorkshopMetaEnabled] = useState(
+    config.workshopMetaEnabled ?? true,
+  );
+  const [workshopUpdateCheckEnabled, setWorkshopUpdateCheckEnabled] = useState(
+    config.workshopUpdateCheckEnabled ?? false,
+  );
+  const [workshopLastCheck, setWorkshopLastCheck] = useState<number | null>(
+    config.workshopLastUpdateCheck ?? null,
+  );
+  const [workshopDataBusy, setWorkshopDataBusy] = useState(false);
+  const [workshopCheckBusy, setWorkshopCheckBusy] = useState(false);
+
+  // 工坊翻译：目标语言可配置，源语言默认自动检测；自定义 AI 的 Key 只保存不回显
+  const [translateEnabled, setTranslateEnabled] = useState(
+    config.workshopTranslateEnabled ?? true,
+  );
+  const [translateProvider, setTranslateProvider] = useState<WorkshopTranslateProvider>(
+    config.workshopTranslateProvider ?? "microsoft",
+  );
+  const [translateSourceLang, setTranslateSourceLang] = useState<WorkshopTranslateLanguage>(
+    config.workshopTranslateSourceLang ?? "auto",
+  );
+  const [translateTargetLang, setTranslateTargetLang] = useState<WorkshopTranslateLanguage>(
+    config.workshopTranslateTargetLang ?? "zh-Hans",
+  );
+  const [translateCustomBaseUrl, setTranslateCustomBaseUrl] = useState(
+    config.workshopTranslateCustomBaseUrl ?? "",
+  );
+  const [translateCustomModelId, setTranslateCustomModelId] = useState(
+    config.workshopTranslateCustomModelId ?? "",
+  );
+  const [translateCustomApiKey, setTranslateCustomApiKey] = useState("");
+  const [translateCustomApiKeySet, setTranslateCustomApiKeySet] = useState(
+    config.workshopTranslateCustomApiKeySet ?? false,
+  );
+  const [translateBusy, setTranslateBusy] = useState(false);
+
   // 网络模块 / 网络加速子模块：后端持有当前优选 IP，前端只做展示与触发；测速中轮询状态
   const [network, setNetwork] = useState<NetworkAccelerationStatus | null>(null);
   const [networkBusy, setNetworkBusy] = useState(false);
@@ -204,6 +269,14 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
     config.workshopIpMode ?? "auto",
   );
   const [manualIp, setManualIp] = useState(config.workshopFixedIp ?? "");
+
+  // 网络代理：本机 VPN 的 HTTP 代理，保存后所有非回环出站请求立即生效
+  const [proxyEnabled, setProxyEnabled] = useState(config.networkProxyEnabled ?? false);
+  const [proxyHost, setProxyHost] = useState(config.networkProxyHost ?? "127.0.0.1");
+  const [proxyPort, setProxyPort] = useState(String(config.networkProxyPort ?? 7890));
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTest, setProxyTest] = useState<NetworkProxyTestResult | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -224,14 +297,16 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
 
   // 测速是后台任务：selecting 为 true 时轮询；启动早期可能还没置 selecting，
   // 只要自动模式、已开启、没有当前 IP 且没有错误，也用有限轮询兜底，避免界面一直停在“等待优选”。
+  const networkAccelerationEnabled = network?.enabled ?? config.workshopIpEnabled;
   const waitingAutoSelection = Boolean(
-    network?.enabled
-      && network.mode === "auto"
-      && !network.currentIp
-      && !network.lastError,
+    networkAccelerationEnabled
+      && network?.mode === "auto"
+      && !proxyEnabled
+      && !network?.currentIp
+      && !network?.lastError,
   );
   useEffect(() => {
-    if (!network?.selecting && !waitingAutoSelection) return;
+    if (proxyEnabled || (!network?.selecting && !waitingAutoSelection)) return;
     let alive = true;
     let attempts = 0;
     const timer = window.setInterval(() => {
@@ -254,7 +329,7 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
       alive = false;
       window.clearInterval(timer);
     };
-  }, [network?.selecting, waitingAutoSelection]);
+  }, [network?.selecting, waitingAutoSelection, proxyEnabled]);
 
   useEffect(() => {
     setWorkshopSource(config.workshopDataSource ?? "laoyutang");
@@ -264,6 +339,40 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
     setWorkshopDnsMode(config.workshopDnsMode ?? "system");
     setWorkshopDnsCustom(config.workshopDnsCustomAddress ?? "");
   }, [config.workshopDnsMode, config.workshopDnsCustomAddress]);
+
+  useEffect(() => {
+    setProxyEnabled(config.networkProxyEnabled ?? false);
+    setProxyHost(config.networkProxyHost ?? "127.0.0.1");
+    setProxyPort(String(config.networkProxyPort ?? 7890));
+  }, [config.networkProxyEnabled, config.networkProxyHost, config.networkProxyPort]);
+
+  useEffect(() => {
+    setWorkshopMetaEnabled(config.workshopMetaEnabled ?? true);
+    setWorkshopUpdateCheckEnabled(config.workshopUpdateCheckEnabled ?? false);
+    setWorkshopLastCheck(config.workshopLastUpdateCheck ?? null);
+  }, [
+    config.workshopMetaEnabled,
+    config.workshopUpdateCheckEnabled,
+    config.workshopLastUpdateCheck,
+  ]);
+
+  useEffect(() => {
+    setTranslateEnabled(config.workshopTranslateEnabled ?? true);
+    setTranslateProvider(config.workshopTranslateProvider ?? "microsoft");
+    setTranslateSourceLang(config.workshopTranslateSourceLang ?? "auto");
+    setTranslateTargetLang(config.workshopTranslateTargetLang ?? "zh-Hans");
+    setTranslateCustomBaseUrl(config.workshopTranslateCustomBaseUrl ?? "");
+    setTranslateCustomModelId(config.workshopTranslateCustomModelId ?? "");
+    setTranslateCustomApiKeySet(config.workshopTranslateCustomApiKeySet ?? false);
+  }, [
+    config.workshopTranslateEnabled,
+    config.workshopTranslateProvider,
+    config.workshopTranslateSourceLang,
+    config.workshopTranslateTargetLang,
+    config.workshopTranslateCustomBaseUrl,
+    config.workshopTranslateCustomModelId,
+    config.workshopTranslateCustomApiKeySet,
+  ]);
 
   useEffect(() => {
     let alive = true;
@@ -477,6 +586,261 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
       onNotify("保存工坊 DNS 失败：" + (e instanceof Error ? e.message : String(e)));
     } finally {
       setWorkshopDnsBusy(false);
+    }
+  }
+
+  /** 保存工坊数据开关；关闭信息存储时必须同时关闭更新检测，后端会拒绝冲突组合 */
+  async function applyWorkshopData(
+    metaEnabled: boolean,
+    updateCheckEnabled: boolean,
+    successText: string,
+  ) {
+    if (workshopDataBusy) return;
+    setWorkshopDataBusy(true);
+    try {
+      await saveWorkshopData(metaEnabled, updateCheckEnabled);
+      setWorkshopMetaEnabled(metaEnabled);
+      setWorkshopUpdateCheckEnabled(updateCheckEnabled);
+      onConfigChange({
+        workshopMetaEnabled: metaEnabled,
+        workshopUpdateCheckEnabled: updateCheckEnabled,
+      });
+      onNotify(successText);
+    } catch (e) {
+      onNotify("保存工坊数据设置失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setWorkshopDataBusy(false);
+    }
+  }
+
+  function toggleWorkshopMeta(next: boolean) {
+    void applyWorkshopData(
+      next,
+      next ? workshopUpdateCheckEnabled : false,
+      next
+        ? "已开启工坊信息存储，之后下载的工坊 Mod 会写入 .meta"
+        : "已关闭工坊信息存储；已有 .meta 不会删除，重新开启后可继续使用",
+    );
+  }
+
+  function toggleWorkshopUpdateCheck(next: boolean) {
+    if (next && !workshopMetaEnabled) {
+      onNotify("请先开启工坊信息存储");
+      return;
+    }
+    void applyWorkshopData(
+      workshopMetaEnabled,
+      next,
+      next ? "已开启 Mod 更新检测，后台会立即检查一次" : "已关闭 Mod 更新检测",
+    );
+  }
+
+  /**
+   * 保存工坊翻译设置。
+   *
+   * <p>所有控件共用一次保存：patch 只覆盖本次变化的字段，其余沿用当前输入框的值。
+   * 自定义 AI 的 Key 留空表示保留原值；首次填写时才会发送到后端。
+   */
+  async function applyWorkshopTranslate(
+    patch: Partial<{
+      enabled: boolean;
+      provider: WorkshopTranslateProvider;
+      sourceLang: WorkshopTranslateLanguage;
+      targetLang: WorkshopTranslateLanguage;
+      customBaseUrl: string;
+      customModelId: string;
+      customApiKey: string;
+    }>,
+    successText: string,
+  ) {
+    if (translateBusy) return;
+    const payload = {
+      enabled: patch.enabled ?? translateEnabled,
+      provider: patch.provider ?? translateProvider,
+      sourceLang: patch.sourceLang ?? translateSourceLang,
+      targetLang: patch.targetLang ?? translateTargetLang,
+      customBaseUrl: (patch.customBaseUrl ?? translateCustomBaseUrl).trim(),
+      customModelId: (patch.customModelId ?? translateCustomModelId).trim(),
+      customApiKey: (patch.customApiKey ?? translateCustomApiKey).trim(),
+    };
+
+    setTranslateBusy(true);
+    try {
+      await saveWorkshopTranslate(payload);
+      setTranslateEnabled(payload.enabled);
+      setTranslateProvider(payload.provider);
+      setTranslateSourceLang(payload.sourceLang);
+      setTranslateTargetLang(payload.targetLang);
+      setTranslateCustomBaseUrl(payload.customBaseUrl);
+      setTranslateCustomModelId(payload.customModelId);
+      if (payload.customApiKey) {
+        setTranslateCustomApiKey("");
+        setTranslateCustomApiKeySet(true);
+      }
+      onConfigChange({
+        workshopTranslateEnabled: payload.enabled,
+        workshopTranslateProvider: payload.provider,
+        workshopTranslateSourceLang: payload.sourceLang,
+        workshopTranslateTargetLang: payload.targetLang,
+        workshopTranslateCustomBaseUrl: payload.customBaseUrl,
+        workshopTranslateCustomModelId: payload.customModelId,
+        ...(payload.customApiKey ? { workshopTranslateCustomApiKeySet: true } : {}),
+      });
+      onNotify(successText);
+    } catch (e) {
+      onNotify("保存工坊翻译设置失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setTranslateBusy(false);
+    }
+  }
+
+  function toggleWorkshopTranslate(next: boolean) {
+    void applyWorkshopTranslate(
+      { enabled: next },
+      next
+        ? "已开启工坊翻译，打开工坊详情会自动翻译标题与描述"
+        : "已关闭工坊翻译，工坊详情恢复显示原文",
+    );
+  }
+
+  function changeTranslateProvider(next: WorkshopTranslateProvider) {
+    const label =
+      next === "microsoft" ? "微软翻译" : next === "yandex" ? "Yandex 翻译" : "自定义 AI";
+    void applyWorkshopTranslate(
+      { provider: next },
+      `已切换到 ${label}${next === "custom" ? "，请填写接口参数" : ""}`,
+    );
+  }
+
+  function changeTranslateSourceLang(next: WorkshopTranslateLanguage) {
+    void applyWorkshopTranslate(
+      { sourceLang: next },
+      next === "auto" ? "源语言已改为自动检测" : "源语言已固定，保存后下次翻译生效",
+    );
+  }
+
+  function changeTranslateTargetLang(next: WorkshopTranslateLanguage) {
+    void applyWorkshopTranslate({ targetLang: next }, "翻译目标语言已更新");
+  }
+
+  function saveTranslateCustomSettings() {
+    void applyWorkshopTranslate({}, "自定义 AI 翻译设置已保存");
+  }
+
+  /** 手动触发一次更新检测；只标记有更新的 Mod，不自动下载 */
+  async function runWorkshopUpdateCheck() {
+    if (workshopCheckBusy || !workshopMetaEnabled || !workshopUpdateCheckEnabled) return;
+    setWorkshopCheckBusy(true);
+    try {
+      const result: WorkshopUpdateCheckResult = await checkWorkshopUpdates();
+      if (result.checkedAtMillis) {
+        setWorkshopLastCheck(result.checkedAtMillis);
+        onConfigChange({ workshopLastUpdateCheck: result.checkedAtMillis });
+      }
+      if (!result.checked) {
+        onNotify(result.message || "更新检测未执行");
+        return;
+      }
+      if (result.checkedCount === 0) {
+        onNotify(result.message || "没有可检测的工坊 Mod");
+        return;
+      }
+      if (result.updateCount > 0) {
+        onNotify(`检测完成：${result.checkedCount} 个 Mod 中有 ${result.updateCount} 个可更新`);
+      } else {
+        onNotify(`检测完成：${result.checkedCount} 个 Mod 均为最新版本`);
+      }
+    } catch (e) {
+      onNotify("更新检测失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setWorkshopCheckBusy(false);
+    }
+  }
+
+  /** 读取并校验代理输入；不合法时返回 null，由调用方决定是否提示 */
+  function readProxyInput(): { host: string; port: number } | null {
+    const host = proxyHost.trim();
+    if (!host || host.includes("://") || /[\/\\\s]/.test(host)) {
+      return null;
+    }
+    const port = Number(proxyPort.trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return null;
+    }
+    return { host, port };
+  }
+
+  /** 校验代理输入并给出具体提示 */
+  function validatedProxyInput(): { host: string; port: number } | null {
+    const host = proxyHost.trim();
+    if (!host || host.includes("://") || /[\/\\\s]/.test(host)) {
+      onNotify("代理主机只填 IP 或域名，不要带 http:// 或路径");
+      return null;
+    }
+    const port = Number(proxyPort.trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      onNotify("代理端口必须是 1-65535 之间的整数");
+      return null;
+    }
+    return { host, port };
+  }
+
+  /** 保存代理设置：成功后同步本地状态与 AppConfig，不关闭设置页 */
+  async function applyProxy(enabled: boolean, values?: { host: string; port: number }) {
+    if (proxyBusy || proxyTesting) return;
+    const target = values ?? validatedProxyInput();
+    if (!target) return;
+    setProxyBusy(true);
+    try {
+      const status = await saveNetworkProxy({ enabled, ...target });
+      setProxyEnabled(status.enabled);
+      setProxyHost(status.host);
+      setProxyPort(String(status.port));
+      setProxyTest(null);
+      onConfigChange({
+        networkProxyEnabled: status.enabled,
+        networkProxyHost: status.host,
+        networkProxyPort: status.port,
+      });
+      onNotify(status.enabled ? `已开启网络代理 ${status.host}:${status.port}` : "已关闭网络代理");
+    } catch (e) {
+      onNotify("保存网络代理失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setProxyBusy(false);
+    }
+  }
+
+  /** 开关代理：关闭时即使输入框暂时不完整，也回退到已保存值完成关闭 */
+  function toggleProxy(next: boolean) {
+    if (proxyBusy || proxyTesting) return;
+    if (next) {
+      void applyProxy(true);
+      return;
+    }
+    const parsed = readProxyInput();
+    void applyProxy(false, parsed ?? {
+      host: config.networkProxyHost ?? "127.0.0.1",
+      port: config.networkProxyPort ?? 7890,
+    });
+  }
+
+  /** 测试当前输入框里的代理，不修改已保存设置 */
+  async function testProxy() {
+    if (proxyBusy || proxyTesting) return;
+    const target = validatedProxyInput();
+    if (!target) return;
+    setProxyTesting(true);
+    setProxyTest(null);
+    try {
+      const result = await testNetworkProxy(target);
+      setProxyTest(result);
+      onNotify(result.message);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setProxyTest({ ok: false, latencyMs: null, message });
+      onNotify("代理测试失败：" + message);
+    } finally {
+      setProxyTesting(false);
     }
   }
 
@@ -956,7 +1320,7 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-ink">工坊</h2>
               <p className="mt-1 text-[12px] leading-relaxed text-dim">
-                集中管理创意工坊相关的访问设置；当前包含数据源选择。
+                集中管理创意工坊相关的访问与本地数据设置；当前包含数据源选择、工坊信息存储、Mod 更新检测与工坊翻译。
               </p>
             </div>
           </div>
@@ -990,6 +1354,225 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
               两个来源的索引总量与排序口径不同，切换后列表内容可能变化。
             </p>
           </div>
+
+          <div className="glass-soft flex flex-col gap-4 p-4">
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--violet)]">
+                <Icon name="database" size={13} />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-[13px] font-semibold text-ink">工坊数据</h3>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-dim">
+                  下载工坊 Mod 时在 VPK 旁保存 .meta 元数据；更新检测依赖这些记录比较版本，只提示、不自动覆盖文件。
+                </p>
+              </div>
+            </div>
+
+            <ToggleRow
+              title="开启工坊信息存储"
+              desc="下载或移动工坊 Mod 时写入同名 .meta，保存工坊 ID、标题、作者、描述、下载时间与远端更新时间。"
+              checked={workshopMetaEnabled}
+              disabled={workshopDataBusy}
+              onChange={toggleWorkshopMeta}
+            />
+
+            <ToggleRow
+              title="开启 Mod 更新检测"
+              desc="按 24 小时周期检查带 .meta 的工坊 Mod；关闭信息存储时不可用，已存在的 .meta 不会被删除。"
+              checked={workshopUpdateCheckEnabled}
+              disabled={workshopDataBusy || !workshopMetaEnabled}
+              onChange={toggleWorkshopUpdateCheck}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase">
+                  上次检查
+                </p>
+                <p className="mt-1 text-[12.5px] font-semibold text-ink">
+                  {workshopLastCheck ? new Date(workshopLastCheck).toLocaleString() : "尚未检查"}
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-faint">
+                  开启检测后启动时若距上次超过 24 小时会自动检查；也可以手动立即检查一次。
+                </p>
+              </div>
+              <GlassButton
+                size="sm"
+                variant="glass"
+                disabled={
+                  workshopCheckBusy || workshopDataBusy || !workshopMetaEnabled || !workshopUpdateCheckEnabled
+                }
+                onClick={() => void runWorkshopUpdateCheck()}
+              >
+                <Icon name="refresh" size={14} />
+                {workshopCheckBusy ? "检查中" : "立即检查"}
+              </GlassButton>
+            </div>
+          </div>
+
+          {/* 工坊翻译：目标语言可配置，源语言默认自动检测；打开详情时自动翻译，失败保留原文 */}
+          <div className="glass-soft flex flex-col gap-4 p-4">
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--violet)]">
+                <Icon name="globe" size={13} />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-[13px] font-semibold text-ink">工坊翻译</h3>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-dim">
+                  打开工坊详情时自动翻译标题与描述。翻译失败会保留原文，不影响详情浏览与下载。
+                </p>
+              </div>
+            </div>
+
+            <ToggleRow
+              title="打开工坊 Mod 时自动翻译"
+              desc="开启后无需手动点按钮；详情先显示原文，译文返回后替换标题与描述。"
+              checked={translateEnabled}
+              disabled={translateBusy}
+              onChange={toggleWorkshopTranslate}
+            />
+
+            <ChoiceRow
+              title="翻译服务"
+              desc="微软与 Yandex 使用公开接口，不需要 API Key；自定义 AI 需要填写 OpenAI 兼容接口参数。"
+              value={translateProvider}
+              options={[
+                { value: "microsoft", label: "微软", hint: "默认，免配置" },
+                { value: "yandex", label: "Yandex", hint: "免配置，支持自动检测源语言" },
+                { value: "custom", label: "自定义 AI", hint: "OpenAI 兼容接口" },
+              ]}
+              onChange={(next) => void changeTranslateProvider(next)}
+            />
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+                <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="workshop-translate-source">
+                  源语言
+                </label>
+                <select
+                  id="workshop-translate-source"
+                  className="field"
+                  value={translateSourceLang}
+                  disabled={translateBusy}
+                  onChange={(event) =>
+                    void changeTranslateSourceLang(event.currentTarget.value as WorkshopTranslateLanguage)
+                  }
+                >
+                  {TRANSLATE_SOURCE_LANGUAGES.map((language) => (
+                    <option key={language.value} value={language.value}>
+                      {language.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10.5px] leading-relaxed text-faint">
+                  自动检测由翻译服务判断；也可以固定源语言，避免短标题被误判。
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-1.5 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+                <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="workshop-translate-target">
+                  目标语言
+                </label>
+                <select
+                  id="workshop-translate-target"
+                  className="field"
+                  value={translateTargetLang}
+                  disabled={translateBusy}
+                  onChange={(event) =>
+                    void changeTranslateTargetLang(event.currentTarget.value as WorkshopTranslateLanguage)
+                  }
+                >
+                  {TRANSLATE_TARGET_LANGUAGES.map((language) => (
+                    <option key={language.value} value={language.value}>
+                      {language.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10.5px] leading-relaxed text-faint">
+                  例如源语言选英语、目标语言选简体中文，就是常见的英文 Mod 转中文；检测到原文已经是目标语言时会直接显示原文。
+                </p>
+              </div>
+            </div>
+
+            {translateProvider === "custom" && (
+              <div className="flex flex-col gap-3 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="workshop-translate-baseurl">
+                    Base URL
+                  </label>
+                  <input
+                    id="workshop-translate-baseurl"
+                    className="field font-mono"
+                    value={translateCustomBaseUrl}
+                    disabled={translateBusy}
+                    onChange={(event) => setTranslateCustomBaseUrl(event.currentTarget.value)}
+                    placeholder="例如 https://api.openai.com/v1"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="workshop-translate-apikey">
+                    API Key
+                  </label>
+                  <input
+                    id="workshop-translate-apikey"
+                    type="password"
+                    className="field font-mono"
+                    value={translateCustomApiKey}
+                    disabled={translateBusy}
+                    onChange={(event) => setTranslateCustomApiKey(event.currentTarget.value)}
+                    placeholder={translateCustomApiKeySet ? "已设置，留空表示不修改" : "sk-..."}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="workshop-translate-model">
+                    模型 ID
+                  </label>
+                  <input
+                    id="workshop-translate-model"
+                    className="field font-mono"
+                    value={translateCustomModelId}
+                    disabled={translateBusy}
+                    onChange={(event) => setTranslateCustomModelId(event.currentTarget.value)}
+                    placeholder="例如 gpt-4o-mini"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-faint">
+                  调用 OpenAI 兼容的 /chat/completions；API Key 只保存在本机 SQLite，不会回传到设置页。
+                </p>
+                {translateEnabled && (!translateCustomBaseUrl.trim() || !translateCustomModelId.trim() || (!translateCustomApiKeySet && !translateCustomApiKey.trim())) && (
+                  <p className="text-[10.5px] leading-relaxed text-[var(--warn)]">
+                    参数尚未填完整；此时打开工坊详情会翻译失败并显示原文。
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="min-w-0 text-[11px] leading-relaxed text-faint">
+                当前：
+                <span className="ml-1 font-mono text-[11px] text-dim">
+                  {translateEnabled ? "自动翻译已开启" : "自动翻译已关闭"}
+                  {" · "}
+                  {translateSourceLang === "auto" ? "自动检测" : TRANSLATE_SOURCE_LANGUAGES.find((item) => item.value === translateSourceLang)?.label}
+                  {" → "}
+                  {TRANSLATE_TARGET_LANGUAGES.find((item) => item.value === translateTargetLang)?.label}
+                </span>
+              </p>
+              <GlassButton
+                size="sm"
+                variant="glass"
+                disabled={translateBusy}
+                onClick={saveTranslateCustomSettings}
+              >
+                <Icon name="check" size={14} />
+                {translateBusy ? "保存中" : "保存翻译设置"}
+              </GlassButton>
+            </div>
+          </div>
         </Panel>
 
         {/* 网络：本工具所有网络访问能力的入口，网络加速是其中一个子模块 */}
@@ -1001,12 +1584,121 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-ink">网络</h2>
               <p className="mt-1 text-[12px] leading-relaxed text-dim">
-                集中管理本工具用到的网络访问能力；当前包含 Steam 工坊 CDN 优选与工坊 DNS 解析。
+                集中管理本工具用到的网络访问能力；当前包含网络代理、Steam 工坊 CDN 优选与工坊 DNS 解析。
               </p>
             </div>
           </div>
 
           <div className="flex flex-col gap-3">
+            {/* 网络代理：本地 VPN 的 HTTP 代理，优先于优选 IP 与工坊 DNS */}
+            <div className="glass-soft flex flex-col gap-4 p-4">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--info)]">
+                  <Icon name="shield" size={13} />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-semibold text-ink">网络代理</h3>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-dim">
+                    让软件更新、工坊列表与详情、工坊图片和 Mod 下载走本地 VPN 的 HTTP 代理。
+                    只改本工具主要功能的出站请求，不修改 Windows 系统代理。
+                  </p>
+                </div>
+              </div>
+
+              <ToggleRow
+                title="启用 HTTP 代理"
+                desc="开关即保存；开启后更新、工坊与下载请求先发到下面的代理，本机回环地址自动直连。"
+                checked={proxyEnabled}
+                onChange={toggleProxy}
+              />
+
+              <div className="grid gap-3 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3 sm:grid-cols-[minmax(0,1fr)_120px]">
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="network-proxy-host">
+                    代理主机
+                  </label>
+                  <input
+                    id="network-proxy-host"
+                    className="field font-mono"
+                    value={proxyHost}
+                    disabled={proxyBusy || proxyTesting}
+                    onChange={(event) => {
+                      setProxyHost(event.currentTarget.value);
+                      setProxyTest(null);
+                    }}
+                    placeholder="127.0.0.1"
+                    aria-label="代理主机"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <label className="text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase" htmlFor="network-proxy-port">
+                    端口
+                  </label>
+                  <input
+                    id="network-proxy-port"
+                    className="field font-mono"
+                    value={proxyPort}
+                    disabled={proxyBusy || proxyTesting}
+                    onChange={(event) => {
+                      setProxyPort(event.currentTarget.value);
+                      setProxyTest(null);
+                    }}
+                    placeholder="7890"
+                    aria-label="代理端口"
+                    inputMode="numeric"
+                    spellCheck={false}
+                  />
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-faint sm:col-span-2">
+                  请填 VPN 客户端里的 HTTP 代理端口：Clash 常见 7890，v2rayN 常见 10809。
+                  只支持 HTTP 代理，不支持 SOCKS5 和用户名密码认证。
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="min-w-0 text-[11px] leading-relaxed text-faint">
+                  当前保存：
+                  <span className="ml-1 font-mono text-[11px] text-dim">
+                    {config.networkProxyEnabled
+                      ? `${config.networkProxyHost ?? "127.0.0.1"}:${config.networkProxyPort ?? 7890}`
+                      : "未开启"}
+                  </span>
+                </p>
+                <div className="flex items-center gap-2">
+                  <GlassButton
+                    size="sm"
+                    variant="glass"
+                    disabled={proxyBusy || proxyTesting}
+                    onClick={() => void testProxy()}
+                  >
+                    <Icon name="shield" size={14} />
+                    {proxyTesting ? "测试中" : "测试连接"}
+                  </GlassButton>
+                  <GlassButton
+                    size="sm"
+                    variant="primary"
+                    disabled={proxyBusy || proxyTesting}
+                    onClick={() => void applyProxy(proxyEnabled)}
+                  >
+                    {proxyBusy ? "保存中…" : "保存代理"}
+                  </GlassButton>
+                </div>
+              </div>
+
+              {proxyTest && (
+                <div className={proxyTest.ok ? "note note-accent" : "note note-warn"}>
+                  {proxyTest.message}
+                  {proxyTest.latencyMs != null ? ` · ${proxyTest.latencyMs} ms` : ""}
+                </div>
+              )}
+
+              <p className="text-[10.5px] leading-relaxed text-faint">
+                代理开启时不再使用优选 IP 和工坊自定义 DNS，目标域名交由代理解析；关闭代理后原有设置自动恢复。
+                “测试连接”会访问 api.github.com 验证代理连通性，不会保存设置；保存后下一次请求立即生效，已打开的页面不会自动刷新。
+              </p>
+            </div>
+
             <div className="glass-soft flex flex-col gap-4 p-4">
               <div className="flex items-start gap-2.5">
                 <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] border border-line bg-[var(--card-bg-soft)] text-[var(--info)]">
@@ -1034,17 +1726,23 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
                   当前优选 IP
                 </p>
                 <p className="mt-1 break-all font-mono text-[13px] font-semibold text-ink">
-                  {!(network?.enabled ?? config.workshopIpEnabled)
+                  {!networkAccelerationEnabled
                     ? "未开启"
-                    : network?.selecting || waitingAutoSelection
-                      ? "正在测速优选…"
-                      : network?.currentIp ?? "等待优选"}
+                    : proxyEnabled
+                      ? "代理开启时暂停"
+                      : network?.selecting || waitingAutoSelection
+                        ? "正在测速优选…"
+                        : network?.currentIp ?? "等待优选"}
                 </p>
                 <p className="mt-0.5 text-[11px] text-faint">
-                  {network?.currentCategory ?? "开启后自动从 IP 池测速选择延迟与速度最优的节点"}
+                  {!networkAccelerationEnabled
+                    ? "开启后自动从 IP 池测速选择延迟与速度最优的节点"
+                    : proxyEnabled
+                      ? "关闭网络代理后自动恢复优选"
+                      : network?.currentCategory ?? "开启后自动从 IP 池测速选择延迟与速度最优的节点"}
                 </p>
               </div>
-              {network?.enabled && networkMode === "auto" && (
+              {networkAccelerationEnabled && networkMode === "auto" && !proxyEnabled && (
                 <GlassButton
                   size="sm"
                   variant="glass"
@@ -1114,10 +1812,11 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
             </div>
           )}
 
-          {network?.lastError && <div className="note note-danger">{network.lastError}</div>}
+          {!proxyEnabled && network?.lastError && <div className="note note-danger">{network.lastError}</div>}
 
           <p className="text-[10.5px] leading-relaxed text-faint">
             网络加速只作用于本工具的工坊图片与文件下载，不影响 Steam 客户端、游戏下载、浏览器或普通直链。
+            代理开启期间优选 IP 自动暂停，关闭代理后恢复。
           </p>
             </div>
 
@@ -1492,18 +2191,27 @@ function ToggleRow({
   desc,
   checked,
   onChange,
+  disabled = false,
 }: {
   title: string;
   desc: string;
   checked: boolean;
   onChange: (next: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
     <button
-      className="flex items-start gap-4 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3 text-left transition-colors hover:bg-[var(--card-bg)]"
-      onClick={() => onChange(!checked)}
+      className={cx(
+        "flex items-start gap-4 rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] px-4 py-3 text-left transition-colors",
+        disabled ? "cursor-not-allowed opacity-50" : "hover:bg-[var(--card-bg)]",
+      )}
+      onClick={() => {
+        if (!disabled) onChange(!checked);
+      }}
       role="switch"
       aria-checked={checked}
+      aria-disabled={disabled}
+      disabled={disabled}
     >
       <span className="min-w-0 flex-1">
         <span className="block text-[12.5px] font-semibold text-ink">{title}</span>
