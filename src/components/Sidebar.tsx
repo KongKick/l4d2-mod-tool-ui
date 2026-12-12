@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
 import { BrandMark } from "./BrandMark";
 import { Icon, type IconName } from "./Icon";
@@ -27,16 +26,35 @@ export interface SidebarSection {
   items: SidebarItem[];
 }
 
+/** 菜单项点击位置：用于让新页面从被点击的菜单项附近展开 */
+export interface NavOrigin {
+  centerX: number;
+  centerY: number;
+  width: number;
+  height: number;
+}
+
+/** 读取菜单项中心点；只传中心 Y 也够用，保留尺寸方便后续做更细的共享元素 */
+function readNavOrigin(element: HTMLButtonElement): NavOrigin {
+  const rect = element.getBoundingClientRect();
+  return {
+    centerX: rect.left + rect.width / 2,
+    centerY: rect.top + rect.height / 2,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
 interface Props {
   sections: SidebarSection[];
   /** 当前选中的导航 id；处于设置页时可传 null */
   activeId: string | null;
   /** 后端尚未就绪时禁止切换页面 */
   disabled: boolean;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, origin?: NavOrigin) => void;
   /** 底部主操作：主题、设置 */
   onOpenTheme: () => void;
-  onToggleSettings: () => void;
+  onToggleSettings: (origin?: NavOrigin) => void;
   settingsActive: boolean;
   /** 后端就绪状态：null 表示连接中 */
   backendReady: boolean;
@@ -121,7 +139,7 @@ export function Sidebar({
                         disabled && "cursor-not-allowed opacity-45 hover:bg-transparent",
                       )}
                       disabled={disabled}
-                      onClick={() => onSelect(item.id)}
+                      onClick={(event) => onSelect(item.id, readNavOrigin(event.currentTarget))}
                       title={item.caption}
                       data-nav-id={item.id}
                     >
@@ -176,7 +194,12 @@ export function Sidebar({
       <div className="mt-auto space-y-0.5 border-t border-line px-2.5 py-3">
         <FooterAction icon="palette" label="主题" onClick={onOpenTheme} />
         {backendReady ? (
-          <FooterAction icon="settings" label="设置" onClick={onToggleSettings} active={settingsActive} />
+          <FooterAction
+            icon="settings"
+            label="设置"
+            onClick={(origin) => onToggleSettings(origin)}
+            active={settingsActive}
+          />
         ) : (
           <span className="flex items-center gap-2 px-2.5 py-2 text-[11.5px] text-faint">
             <span className="status-dot animate-pulse text-[var(--warn)]" />
@@ -216,7 +239,7 @@ function FooterAction({
 }: {
   icon: IconName;
   label: string;
-  onClick: () => void;
+  onClick: (origin?: NavOrigin) => void;
   active?: boolean;
 }) {
   return (
@@ -227,21 +250,12 @@ function FooterAction({
           ? "bg-[var(--accent-soft)] text-ink"
           : "text-dim hover:bg-[var(--card-bg-soft)] hover:text-ink",
       )}
-      onClick={onClick}
+      onClick={(event) => onClick(readNavOrigin(event.currentTarget))}
       title={label}
     >
       <Icon name={icon} size={16} className={active ? "text-[var(--accent)]" : "text-faint"} />
       <span className="text-[12.5px] font-medium">{label}</span>
     </button>
-  );
-}
-
-/** 顶栏右侧的环境信息胶囊（addons 目录 / 连接状态） */
-export function TopbarMeta({ children }: { children: ReactNode }) {
-  return (
-    <span className="inline-flex min-w-0 max-w-[320px] items-center gap-2 rounded-full border border-line bg-[var(--card-bg-soft)] px-3 py-1.5 text-[11.5px] text-dim">
-      {children}
-    </span>
   );
 }
 
@@ -320,7 +334,7 @@ export function TopNav({
                     disabled && "cursor-not-allowed opacity-45 hover:bg-transparent",
                   )}
                   disabled={disabled}
-                  onClick={() => onSelect(item.id)}
+                  onClick={(event) => onSelect(item.id, readNavOrigin(event.currentTarget))}
                   title={item.caption}
                   data-nav-id={item.id}
                 >
@@ -391,7 +405,12 @@ export function TopNav({
           {hasUpdate && <span className="update-dot" title="发现新版本" />}
         </button>
         {backendReady && (
-          <IconActionButton icon="settings" label="设置" onClick={onToggleSettings} active={settingsActive} />
+          <IconActionButton
+            icon="settings"
+            label="设置"
+            onClick={(origin) => onToggleSettings(origin)}
+            active={settingsActive}
+          />
         )}
       </div>
     </header>
@@ -407,7 +426,7 @@ function IconActionButton({
 }: {
   icon: IconName;
   label: string;
-  onClick: () => void;
+  onClick: (origin?: NavOrigin) => void;
   active?: boolean;
 }) {
   return (
@@ -416,7 +435,7 @@ function IconActionButton({
         "btn btn-square btn-sm",
         active ? "btn-glass text-[var(--accent)]" : "btn-ghost",
       )}
-      onClick={onClick}
+      onClick={(event) => onClick(readNavOrigin(event.currentTarget))}
       title={label}
       aria-label={label}
     >

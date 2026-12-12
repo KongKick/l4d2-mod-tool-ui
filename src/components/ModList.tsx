@@ -1439,7 +1439,7 @@ export function ModList({
             <EmptyState
               icon="grid"
               title="目录下没有 .vpk 文件"
-              desc="把 Mod 文件拖进窗口，或放到 addons 目录后点刷新。支持 .vpk 与 .zip 自动解压。"
+              desc="把 Mod 文件拖进窗口，或放到游戏目录的 addons 目录后点刷新。支持 .vpk 与 .zip 自动解压。"
               action={
                 <GlassButton size="sm" onClick={onImportFiles} disabled={booting}>
                   <Icon name="import" size={13} />

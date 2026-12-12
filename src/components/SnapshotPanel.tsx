@@ -24,6 +24,7 @@ import { BatchRenameDialog } from "./BatchRenameDialog";
 import { cx } from "../lib/cx";
 import { openFolder } from "../lib/openFolder";
 import { writeClipboardText } from "../lib/clipboard";
+import { getPopupOrigin, type PopupOrigin } from "../lib/popupMotion";
 import { useUiPrefs } from "../lib/uiPrefs";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { matchText } from "../lib/textSearch";
@@ -170,6 +171,9 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
   const [creating, setCreating] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [plan, setPlan] = useState<SnapshotRestorePlan | null>(null);
+  // 恢复计划检查可能持续很久，点击「恢复」时的按钮矩形要在异步完成后仍保留，
+  // 否则超过全局 1.1s 有效期后，恢复预览就没有可用的共享元素起点。
+  const [planOrigin, setPlanOrigin] = useState<PopupOrigin | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
   // 重命名 / 删除改用应用内弹窗，不用 window.prompt / confirm
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -252,6 +256,9 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
   }
 
   async function previewRestore(snapshot: SnapshotSummary) {
+    // 先留住点击位置：getRestorePlan 可能要检查很多文件的 SHA-256，
+    // 预览弹窗真正挂载时，全局 origin 早已过期。
+    setPlanOrigin(getPopupOrigin());
     setBusyId(snapshot.id);
     setPlanLoading(true);
     setCheckingPlan(snapshot);
@@ -281,6 +288,7 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
         `恢复完成：启用 ${result.enabled}，禁用 ${result.disabled}，还原 ${result.restored}，缺失 ${result.missing}`,
       );
       setPlan(null);
+      setPlanOrigin(null);
       await load();
       onRestored();
     } catch (e) {
@@ -933,10 +941,21 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
           title="恢复预览"
           subtitle={`${TYPE_LABEL[plan.type]} · ${plan.actions.length} 项操作`}
           size="lg"
-          onClose={() => setPlan(null)}
+          origin={planOrigin}
+          onClose={() => {
+            setPlan(null);
+            setPlanOrigin(null);
+          }}
           footer={
             <>
-              <GlassButton size="sm" variant="ghost" onClick={() => setPlan(null)}>
+              <GlassButton
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setPlan(null);
+                  setPlanOrigin(null);
+                }}
+              >
                 取消
               </GlassButton>
               <GlassButton

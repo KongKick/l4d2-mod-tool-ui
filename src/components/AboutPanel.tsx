@@ -162,7 +162,7 @@ export function AboutPanel({ onNotify, onUpdateFound }: Props) {
           </div>
 
           <p className="px-1 text-[10.5px] leading-relaxed text-faint">
-            本工具不附带任何游戏本体或 Mod 内容，全部操作仅作用于本地 addons 目录。Mod 版权归原作者所有。
+            本工具不附带任何游戏本体或 Mod 内容，全部操作仅作用于本地游戏目录中的 addons 目录。Mod 版权归原作者所有。
           </p>
         </div>
       </div>

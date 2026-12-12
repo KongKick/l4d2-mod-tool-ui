@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { cx } from "../lib/cx";
 import { splitHighlight } from "../lib/textSearch";
+import { ensurePopupExitObserver, getPopupOrigin, measurePopupCard, refreshPopupGeometry, rememberPopupBackdrop, type PopupOrigin } from "../lib/popupMotion";
 
 /* ============================================================
    页面级共享基元
@@ -215,9 +216,20 @@ interface ModalProps {
   dismissable?: boolean;
   /** 是否显示右上角关闭按钮；底部已有「取消」时可关掉，减少重复操作 */
   showClose?: boolean;
+  /** 是否显示放大/还原按钮；由调用方通过 maximized 控制 */
+  maximizable?: boolean;
+  /** 弹窗是否占满整个应用窗口；与 maximizable 配套使用 */
+  maximized?: boolean;
+  onMaximizedChange?: (maximized: boolean) => void;
   bodyClassName?: string;
   /** 遮罩层级：多弹窗叠加时用更高值盖住下层，默认 40 */
   zIndex?: number;
+  /**
+   * 调用方在触发点击时捕获的起点。
+   * 用于「点按钮后先异步加载、弹窗很久才挂载」的场景：全局起点默认 1.1s 过期，
+   * 恢复预览要等检查计划完成（可能 8s+），必须在点击时把矩形单独留住。
+   */
+  origin?: PopupOrigin | null;
 }
 
 const MODAL_WIDTH: Record<NonNullable<ModalProps["size"]>, string> = {
@@ -232,6 +244,9 @@ const MODAL_WIDTH: Record<NonNullable<ModalProps["size"]>, string> = {
  *
  * <p>遮罩只做轻微压暗，不额外模糊，避免与弹窗自身的 blur 叠加后糊成一片。
  *
+ * <p>传入 maximizable 后右上角显示放大按钮；maximized 与 onMaximizedChange 由调用方控制，
+ * 以便弹窗内容按全屏尺寸重新布局。
+ *
  * <p>通过 portal 挂到 body：父级只要带 backdrop-filter 就会成为 fixed 定位的包含块，
  * 并可能被 overflow 裁切，弹窗留在原地会被夹在卡片里而不是覆盖整个窗口。
  */
@@ -245,19 +260,118 @@ export function Modal({
   size = "md",
   dismissable = true,
   showClose = true,
+  maximizable = false,
+  maximized = false,
+  onMaximizedChange,
   bodyClassName,
   zIndex = 40,
+  origin: originProp,
 }: ModalProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    // StrictMode 会同步执行两遍 effect；第二遍时卡片已经带上了入场 transform，
+    // 再量一次会把 dataset 写成动画中间态，必须只初始化一次。
+    if (card.dataset.popupBound === "true") return;
+    card.dataset.popupBound = "true";
+    ensurePopupExitObserver();
+    card.dataset.popupCard = "true";
+    card.dataset.popupZ = String(zIndex);
+    rememberPopupBackdrop(card);
+
+    const recordRect = () => measurePopupCard(card);
+
+    // 先记录最终位置；若本次由按钮打开，再把容器变换回按钮矩形。
+    recordRect();
+    // 异步打开的弹窗（如恢复预览）由调用方传入点击时捕获的 origin，
+    // 否则回退到全局最近一次 pointerdown 的按钮矩形。
+    const origin = originProp ?? getPopupOrigin();
+    if (!origin) return;
+
+    // 关闭 fallback 的 glass-in，避免它和新动画抢 animation 属性。
+    card.classList.remove("animate-glass-in");
+    const rect = card.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const scale = Math.max(0.03, Math.min(0.6, origin.width / rect.width));
+    const scaledHeight = rect.height * scale;
+    const clipBottom =
+      scaledHeight > origin.height
+        ? Math.min(92, Math.max(0, (1 - origin.height / scaledHeight) * 100))
+        : 0;
+
+    card.dataset.popupOrigin = JSON.stringify(origin);
+    card.style.setProperty("--popup-dx", `${origin.left - rect.left}px`);
+    card.style.setProperty("--popup-dy", `${origin.top - rect.top}px`);
+    card.style.setProperty("--popup-scale", `${scale}`);
+    card.style.setProperty("--popup-clip-bottom", `${clipBottom}%`);
+    card.dataset.popupOpening = "true";
+    card.classList.add("popup-from-trigger");
+
+    let openingTimer = 0;
+    const finishOpen = () => {
+      if (card.dataset.popupOpening !== "true") return;
+      delete card.dataset.popupOpening;
+      if (openingTimer) window.clearTimeout(openingTimer);
+      if (card.isConnected) recordRect();
+    };
+    const onAnimationEnd = (event: AnimationEvent) => {
+      if (event.target !== card) return;
+      card.classList.remove("popup-from-trigger");
+      finishOpen();
+    };
+    // 不在这里移除监听：StrictMode 的模拟卸载会先 cleanup、再跳过第二遍 effect，
+    // 一旦把监听移掉，dev 下 popup-from-trigger 会永远留在卡片上。
+    card.addEventListener("animationend", onAnimationEnd);
+    // reduced-motion 下没有 animationend；超时兜底解除“入场中”标记。
+    openingTimer = window.setTimeout(finishOpen, 420);
+  }, [zIndex, originProp]);
+
+  // 弹窗内容常常是异步加载的（详情、日志、快照列表），高度会变；
+  // 用 ResizeObserver 持续把最终矩形写回 dataset，关闭残影才能从真实位置开始。
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    const observer = new ResizeObserver(() => {
+      if (card.dataset.popupOpening === "true") {
+        refreshPopupGeometry(card);
+        return;
+      }
+      measurePopupCard(card);
+    });
+    observer.observe(card);
+    const onResize = () => {
+      if (card.dataset.popupOpening === "true") {
+        refreshPopupGeometry(card);
+        return;
+      }
+      measurePopupCard(card);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+
   return createPortal(
     <div
-      className="fixed inset-0 grid place-items-center bg-[rgba(8,12,20,0.34)] p-6 backdrop-blur-[2px]"
+      className={cx(
+        "popup-backdrop fixed inset-0 grid place-items-center",
+        maximized
+          ? "modal-backdrop-maximized p-0"
+          : "bg-[rgba(8,12,20,0.34)] p-6 backdrop-blur-[2px]",
+      )}
       style={{ zIndex }}
       onClick={() => dismissable && onClose()}
     >
       <div
+        ref={cardRef}
         className={cx(
-          "glass-raised animate-glass-in flex max-h-[88vh] flex-col overflow-hidden rounded-[var(--radius-lg)]",
-          MODAL_WIDTH[size],
+          "glass-raised animate-glass-in flex flex-col overflow-hidden",
+          maximized ? "modal-maximized" : "max-h-[88vh] rounded-[var(--radius-lg)]",
+          !maximized && MODAL_WIDTH[size],
         )}
         onClick={(event) => event.stopPropagation()}
         role="dialog"
@@ -270,8 +384,21 @@ export function Modal({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {extra}
+            {maximizable && onMaximizedChange && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-square btn-xs"
+                onClick={() => onMaximizedChange(!maximized)}
+                aria-label={maximized ? "还原弹窗大小" : "放大到整个窗口"}
+                aria-pressed={maximized}
+                title={maximized ? "还原弹窗大小" : "放大到整个窗口"}
+              >
+                <Icon name={maximized ? "restore" : "maximize"} size={14} />
+              </button>
+            )}
             {showClose && (
               <button
+                type="button"
                 className="btn btn-ghost btn-square btn-xs"
                 onClick={onClose}
                 aria-label="关闭"
@@ -282,7 +409,15 @@ export function Modal({
             )}
           </div>
         </header>
-        <div className={cx("min-h-0 flex-1 overflow-y-auto px-5 py-4", bodyClassName)}>{children}</div>
+        <div
+          className={cx(
+            "min-h-0 flex-1 px-5 py-4",
+            maximized ? "flex flex-col overflow-hidden" : "overflow-y-auto",
+            bodyClassName,
+          )}
+        >
+          {children}
+        </div>
         {footer && (
           <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-5 py-3">
             {footer}
@@ -472,6 +607,8 @@ interface ConfirmDialogProps {
   tone?: "danger" | "primary";
   icon?: IconName;
   busy?: boolean;
+  /** 叠加在已有弹窗之上时使用更高层级，默认 40 */
+  zIndex?: number;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -486,6 +623,7 @@ export function ConfirmDialog({
   tone = "danger",
   icon = "alert",
   busy = false,
+  zIndex,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
@@ -493,6 +631,7 @@ export function ConfirmDialog({
     <Modal
       title={title}
       size="sm"
+      zIndex={zIndex}
       onClose={() => !busy && onCancel()}
       dismissable={!busy}
       showClose={false}

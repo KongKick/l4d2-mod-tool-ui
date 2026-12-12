@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import type { Event } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { apiGet, importMods, type AppConfig } from "./api";
+import { apiGet, apiPost, deleteGameDirHistory, importMods, type AppConfig } from "./api";
 import { SettingsCard } from "./components/SettingsCard";
+import { GameDirHistoryDialog } from "./components/GameDirHistoryDialog";
+import { GameDirQuickSwitch } from "./components/GameDirQuickSwitch";
 import { ModList } from "./components/ModList";
+import { LaunchPanel } from "./components/LaunchPanel";
 import { SnapshotPanel } from "./components/SnapshotPanel";
 import { ServerPanel } from "./components/ServerPanel";
 import { ConflictPanel } from "./components/ConflictPanel";
@@ -16,7 +19,7 @@ import { AboutPanel } from "./components/AboutPanel";
 import { ThemePanel } from "./components/ThemePanel";
 import { Toast, type ToastPayload } from "./components/Toast";
 import { BackgroundLayer } from "./components/BackgroundLayer";
-import { Sidebar, TopbarMeta, TopNav, type SidebarSection, type NewerUpdate } from "./components/Sidebar";
+import { Sidebar, TopNav, type SidebarSection, type NewerUpdate, type NavOrigin } from "./components/Sidebar";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { TitleBar, ResizeHandles } from "./components/TitleBar";
 import { Icon, type IconName } from "./components/Icon";
@@ -24,8 +27,11 @@ import { useUiPrefs } from "./lib/uiPrefs";
 import { useDownloadActivity } from "./lib/useDownloadActivity";
 import { APP_VERSION } from "./lib/appMeta";
 import { syncStartupCheck } from "./lib/updateCheck";
+import { openFolder } from "./lib/openFolder";
+import { cx } from "./lib/cx";
 
 type View =
+  | "launch"
   | "mods"
   | "snapshots"
   | "servers"
@@ -36,7 +42,11 @@ type View =
   | "tools"
   | "about";
 
+/** 设置页内的二级页面状态：打开/关闭期间两页都保持挂载，避免快照导致玻璃文字重影 */
+type AboutPhase = "closed" | "opening" | "open" | "closing";
+
 const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
+  { id: "launch", label: "启动游戏", caption: "从游戏目录启动 L4D2", icon: "power" },
   { id: "mods", label: "Mod 库", caption: "浏览、筛选与启停", icon: "grid" },
   { id: "snapshots", label: "快照", caption: "保存与还原配置", icon: "layers" },
   { id: "servers", label: "服务器", caption: "收藏与最近连接", icon: "server" },
@@ -47,6 +57,78 @@ const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "tools", label: "工具箱", caption: "VPK 与诊断工具", icon: "wrench" },
 ];
 
+/**
+ * Mod 库是默认页，也是唯一一个首屏会铺 170+ 行表格的页面，单独保留挂载。
+ * 菜单首项已改成“启动游戏”，这里必须按 id 查找，不能再依赖 TABS[0]。
+ */
+const MODS_TAB = TABS.find((tab) => tab.id === "mods") ?? TABS[0];
+
+/** 菜单页里需要“首次访问后常驻”的页面；设置/关于仍走自己的栈 */
+const CACHED_VIEWS: View[] = TABS.map((tab) => tab.id).filter(
+  (id) => id !== "mods",
+);
+
+/**
+ * ModList 内部有 170+ 行表格。它只需要在目录、刷新版本或启动状态变化时重算，
+ * 页面切换 / toast / 主题等 App 重渲染不应重新创建整棵行树。
+ * 回调（通知、打开工坊）语义稳定，不参与比较，避免每次父级渲染都触发大列表重排。
+ */
+const StableModList = memo(ModList, (prev, next) =>
+  prev.addonDir === next.addonDir &&
+  prev.refreshKey === next.refreshKey &&
+  prev.booting === next.booting,
+);
+
+/**
+ * 启动页只依赖配置对象与通知入口；onOpenSettings 只调用稳定的 setter，
+ * 不读取渲染期状态，因此不需要参与比较。
+ */
+const StableLaunchPanel = memo(
+  LaunchPanel,
+  (prev, next) =>
+    prev.config === next.config &&
+    prev.onNotify === next.onNotify &&
+    prev.onConfigChanged === next.onConfigChanged,
+);
+
+/**
+ * 其余页面同样要避免 App 的 toast、下载进度、主题等更新把隐藏页整体重渲染。
+ * 回调只做 setter / 稳定导航，不参与比较；真正影响页面内容的是工坊的 focusId、
+ * 数据源和翻译开关。
+ */
+const StableSnapshotPanel = memo(
+  SnapshotPanel,
+  (prev, next) => prev.onNotify === next.onNotify,
+);
+const StableServerPanel = memo(
+  ServerPanel,
+  (prev, next) => prev.onNotify === next.onNotify,
+);
+const StableWorkshopPanel = memo(
+  WorkshopPanel,
+  (prev, next) =>
+    prev.onNotify === next.onNotify &&
+    prev.focusId === next.focusId &&
+    prev.dataSource === next.dataSource &&
+    prev.translateEnabled === next.translateEnabled,
+);
+const StableDownloadPanel = memo(
+  DownloadPanel,
+  (prev, next) => prev.onNotify === next.onNotify,
+);
+const StableConflictPanel = memo(
+  ConflictPanel,
+  (prev, next) => prev.onNotify === next.onNotify,
+);
+const StableRecyclePanel = memo(
+  RecyclePanel,
+  (prev, next) => prev.onNotify === next.onNotify,
+);
+const StableToolboxPanel = memo(
+  ToolboxPanel,
+  (prev, next) => prev.onNotify === next.onNotify,
+);
+
 /** 「关于」不进导航栏，只从设置页进入，但标题区仍需要它的标题文案 */
 const ABOUT_TAB: { id: View; label: string; caption: string; icon: IconName } = {
   id: "about",
@@ -55,16 +137,27 @@ const ABOUT_TAB: { id: View; label: string; caption: string; icon: IconName } = 
   icon: "info",
 };
 
-/** 侧栏分组：内容管理 / 诊断工具，减少单组条目数 */
+/** 侧栏分组：游戏入口单独成组，其余仍按内容管理 / 诊断工具分簇 */
+const GAME_VIEWS: View[] = ["launch", "mods"];
+const RESOURCE_VIEWS: View[] = ["snapshots", "servers", "workshop", "downloads"];
+const MAINTAIN_VIEWS: View[] = ["conflicts", "recycle", "tools"];
 const SECTIONS: SidebarSection[] = [
-  { title: "资源", items: TABS.slice(0, 5) },
-  { title: "维护", items: TABS.slice(5) },
+  { title: "游戏", items: TABS.filter((tab) => GAME_VIEWS.includes(tab.id)) },
+  { title: "资源", items: TABS.filter((tab) => RESOURCE_VIEWS.includes(tab.id)) },
+  { title: "维护", items: TABS.filter((tab) => MAINTAIN_VIEWS.includes(tab.id)) },
 ];
 function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   // ref 保存最新 config：拖拽监听只注册一次（空依赖），回调里不能直接读 state（会闭包过期）
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
+  // 顶栏快捷切换目录是异步操作，用 ref 同步占位，避免连点重复提交
+  const headerDirBusyRef = useRef(false);
+  // 顶栏下拉里的“全部历史”复用设置页的历史弹窗，操作状态单独维护
+  const [quickHistoryOpen, setQuickHistoryOpen] = useState(false);
+  const [quickHistoryBusyPath, setQuickHistoryBusyPath] = useState<string | null>(null);
+  const [quickHistoryBusyAction, setQuickHistoryBusyAction] = useState<"use" | "delete" | null>(null);
+  const quickHistoryBusyRef = useRef<string | null>(null);
   // 后端是否仍在启动：true 时首屏先渲染骨架/缓存，且禁用需要后端的操作
   const [booting, setBooting] = useState(true);
   // 提示用对象而不是字符串：同样的文案连续触发时 id 变化，动画能重播
@@ -84,6 +177,17 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showTheme, setShowTheme] = useState(false);
   const [view, setView] = useState<View>("mods");
+  // 首次访问后常驻的菜单页；默认只有 Mod 库，其余页面真正进入过才挂载
+  const [visitedPages, setVisitedPages] = useState<View[]>([]);
+  // 从菜单点击切页时的展开尺寸；null 表示程序性跳转，仍走普通 page-enter
+  const [navOrigin, setNavOrigin] = useState<{ width: number; height: number } | null>(null);
+  // 设置页内的关于页：两页都保持挂载，只让关于层做左右位移
+  const [aboutPhase, setAboutPhase] = useState<AboutPhase>("closed");
+  const [aboutSlide, setAboutSlide] = useState(false);
+  const [aboutCoverInstant, setAboutCoverInstant] = useState(false);
+  const pageViewportRef = useRef<HTMLDivElement | null>(null);
+  const aboutTimerRef = useRef<number | null>(null);
+  const aboutRafRef = useRef<number | null>(null);
   // 从 Mod 列表跳转工坊时携带的工坊 ID；工坊面板消费后清空
   const [workshopFocus, setWorkshopFocus] = useState<string | null>(null);
   // 发现的新版本：非空时展示更新弹窗（应用内下载 + 安装）
@@ -117,6 +221,22 @@ function App() {
   useEffect(() => {
     document.documentElement.style.setProperty("--glass-level", `${prefs.glassLevel}%`);
   }, [prefs.glassLevel]);
+
+  // 兜底：任何路径把 view 切到菜单页，都记住它，保证切走时不会卸载
+  useEffect(() => {
+    if (!CACHED_VIEWS.includes(view)) return;
+    setVisitedPages((prev) =>
+      prev.includes(view) ? prev : [...prev, view],
+    );
+  }, [view]);
+
+  // 组件卸载时清掉关于页的动画定时器
+  useEffect(() => {
+    return () => {
+      if (aboutTimerRef.current !== null) window.clearTimeout(aboutTimerRef.current);
+      if (aboutRafRef.current !== null) window.cancelAnimationFrame(aboutRafRef.current);
+    };
+  }, []);
 
   // 打包版由 Tauri 拉起后端，启动需要几秒。这里用 300ms 轮询尽快接上，
   // 等待期间页面已经渲染完整框架和缓存数据，不再显示空白等待页。
@@ -201,7 +321,7 @@ function App() {
 
   async function doImport(paths: string[]) {
     if (!configRef.current?.addonDir) {
-      notify("请先设置 addons 目录再导入");
+      notify("请先设置游戏目录再导入");
       return;
     }
     notify(`正在导入 ${paths.length} 个文件…`);
@@ -232,32 +352,223 @@ function App() {
   }
 
   function handleSaved(patch: Partial<AppConfig>) {
+    // 目录切换后，各页面的列表/快照都对应旧目录，不能继续沿用常驻实例
+    if (
+      (patch.addonDir !== undefined && patch.addonDir !== config?.addonDir) ||
+      (patch.gameDir !== undefined && patch.gameDir !== config?.gameDir)
+    ) {
+      setVisitedPages([]);
+    }
     setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
+    resetAboutState();
+    setNavOrigin(null);
     setShowSettings(false);
   }
 
   /** 设置页内的局部配置变更（如网络加速）：只合并字段，不关闭设置页 */
   function handleConfigChange(patch: Partial<AppConfig>) {
+    // 从历史记录切换游戏目录时也留在设置页，但各页面的列表缓存必须失效
+    if (
+      (patch.addonDir !== undefined && patch.addonDir !== config?.addonDir) ||
+      (patch.gameDir !== undefined && patch.gameDir !== config?.gameDir)
+    ) {
+      setVisitedPages([]);
+    }
     setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
   }
 
+  /**
+   * 页面标题右侧的游戏目录下拉选择。
+   *
+   * <p>与设置页历史弹窗共用同一个 gameDir 保存接口；成功后只做局部配置更新，
+   * 不关闭当前页面，也不强制跳设置。目录变化会让已访问页面缓存失效，回到
+   * Mod 库/工坊等页面时会按新 addons 路径重新取数。
+   */
+  async function selectGameDirFromHeader(path: string): Promise<boolean> {
+    if (headerDirBusyRef.current) return false;
+    headerDirBusyRef.current = true;
+    try {
+      const next = await apiPost<AppConfig>("/api/v1/toolConfig/gameDir", { path });
+      handleConfigChange({
+        gameDir: next.gameDir,
+        addonDir: next.addonDir,
+        modDirs: next.modDirs,
+        gameDirHistory: next.gameDirHistory ?? [],
+      });
+      notify("已切换游戏目录");
+      return true;
+    } catch (e) {
+      notify("切换失败：" + (e instanceof Error ? e.message : String(e)));
+      return false;
+    } finally {
+      headerDirBusyRef.current = false;
+    }
+  }
+
+  /** 顶栏“全部历史”弹窗里使用某条记录，成功后关闭弹窗 */
+  async function useQuickHistoryDir(path: string) {
+    if (quickHistoryBusyRef.current) return;
+    quickHistoryBusyRef.current = path;
+    setQuickHistoryBusyPath(path);
+    setQuickHistoryBusyAction("use");
+    try {
+      if (await selectGameDirFromHeader(path)) setQuickHistoryOpen(false);
+    } finally {
+      quickHistoryBusyRef.current = null;
+      setQuickHistoryBusyPath(null);
+      setQuickHistoryBusyAction(null);
+    }
+  }
+
+  /** 顶栏“全部历史”弹窗里删除一条非当前记录；弹窗保持打开 */
+  async function deleteQuickHistoryDir(path: string) {
+    if (quickHistoryBusyRef.current) return;
+    quickHistoryBusyRef.current = path;
+    setQuickHistoryBusyPath(path);
+    setQuickHistoryBusyAction("delete");
+    try {
+      const next = await deleteGameDirHistory(path);
+      handleConfigChange({ gameDirHistory: next.gameDirHistory ?? [] });
+      notify("已删除历史记录");
+    } catch (e) {
+      notify("删除失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      quickHistoryBusyRef.current = null;
+      setQuickHistoryBusyPath(null);
+      setQuickHistoryBusyAction(null);
+    }
+  }
+
+  /** 顶栏“全部历史”弹窗里打开对应游戏目录 */
+  async function openQuickHistoryDir(path: string) {
+    try {
+      await openFolder(path);
+    } catch (e) {
+      notify("打开失败：" + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
+  /** 清理关于页过渡的定时器，快速返回或离开设置时不会被上一段动画拖住 */
+  function clearAboutTimers() {
+    if (aboutTimerRef.current !== null) {
+      window.clearTimeout(aboutTimerRef.current);
+      aboutTimerRef.current = null;
+    }
+    if (aboutRafRef.current !== null) {
+      window.cancelAnimationFrame(aboutRafRef.current);
+      aboutRafRef.current = null;
+    }
+  }
+
+  function resetAboutState() {
+    clearAboutTimers();
+    setAboutPhase("closed");
+    setAboutSlide(false);
+    setAboutCoverInstant(false);
+  }
+
+  /**
+   * 从启动页进入设置：保留当前 view，关闭设置后仍回到启动页。
+   * 通用 toggleSettings 会把 view 切到 Mod 库，不适合这个入口。
+   */
+  function openSettingsFromLaunch() {
+    clearAboutTimers();
+    resetAboutState();
+    setNavOrigin(null);
+    setShowSettings(true);
+  }
+
+  /**
+   * 打开关于：设置页留在原位，关于页作为二级页面从右侧整页滑入。
+   *
+   * <p>两页都是真实 DOM，不使用 View Transition 快照。设置页本身是长滚动、
+   * 多组 backdrop-filter 玻璃卡片，一旦被截成快照再横移，玻璃后面的文字
+   * 会被重复采样，出现双标题和文字重影；保持真实 DOM 则不会。
+   */
+  function openAbout() {
+    clearAboutTimers();
+    setAboutPhase("opening");
+    setAboutSlide(false);
+    setAboutCoverInstant(false);
+    setView("about");
+
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setAboutSlide(true);
+      setAboutPhase("open");
+      return;
+    }
+
+    // 等关于层以 translateX(100%) 完成首次绘制，再切到 0，transition 才会真正发生
+    aboutRafRef.current = window.requestAnimationFrame(() => {
+      aboutRafRef.current = window.requestAnimationFrame(() => {
+        setAboutSlide(true);
+        aboutTimerRef.current = window.setTimeout(() => {
+          setAboutPhase("open");
+          aboutTimerRef.current = null;
+        }, 360);
+      });
+    });
+  }
+
+  /** 返回设置：关于页向右滑出，设置页始终在原位，滑完后再卸载关于层 */
+  function closeAbout() {
+    clearAboutTimers();
+    // 先让底面立即恢复不透明，避免滑出时设置页从关于页的透明缝隙里提前透出来
+    setAboutPhase("closing");
+    setAboutCoverInstant(true);
+    setAboutSlide(false);
+
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      resetAboutState();
+      setView("mods");
+      return;
+    }
+
+    aboutTimerRef.current = window.setTimeout(() => {
+      setAboutPhase("closed");
+      setView("mods");
+      aboutTimerRef.current = null;
+    }, 320);
+  }
+
+  /** 菜单项在页面层里对应的展开尺寸：左栏用宽度，顶栏用高度 */
+  function resolveNavSpan(origin: NavOrigin) {
+    return {
+      width: Math.min(280, Math.max(160, origin.width)),
+      height: Math.min(120, Math.max(72, origin.height)),
+    };
+  }
+
   /** 切换菜单：设置页是覆盖层，切换时必须关掉，否则内容区一直停在设置卡片 */
-  function selectView(id: View) {
+  function selectView(id: View, origin?: NavOrigin) {
+    if (CACHED_VIEWS.includes(id)) {
+      setVisitedPages((prev) =>
+        prev.includes(id) ? prev : [...prev, id],
+      );
+    }
+    if (origin) {
+      setNavOrigin(resolveNavSpan(origin));
+    } else {
+      setNavOrigin(null);
+    }
+    resetAboutState();
     setView(id);
     setShowSettings(false);
   }
 
   /** 设置开关：处在关于页时点击只回到设置卡片，再点一次才真正关闭 */
-  function toggleSettings() {
+  function toggleSettings(origin?: NavOrigin) {
     if (showSettings && view === "about") {
-      setView("mods");
+      closeAbout();
       return;
     }
-    setShowSettings((prev) => {
-      const next = !prev;
-      if (next) setView("mods");
-      return next;
-    });
+    resetAboutState();
+    const next = !showSettings;
+    // 打开设置时作为设置页的起点；关闭设置时作为退回页面的起点，
+    // 这样点同一个「设置」按钮退出时也走左→右 / 上→下的展开动画。
+    setNavOrigin(origin ? resolveNavSpan(origin) : null);
+    setShowSettings(next);
+    if (next) setView("mods");
   }
 
   /** 从 Mod 列表跳转到当前软件的工坊页，并打开对应工坊详情 */
@@ -268,20 +579,14 @@ function App() {
 
   // 未设置目录，或用户主动点“设置”时，显示设置页
   const missingAddonDir = config !== null && !config.addonDir;
+  // 顶栏展示游戏根目录；升级前只有 addonDir 的旧配置回退显示 addons 路径
+  const topbarDir = config?.gameDir ?? config?.addonDir;
   // 关于页只能从设置页进入；目录缺失时不允许切走，否则会绕过引导
   const showAboutPage = !missingAddonDir && showSettings && view === "about";
   const showSettingsPage =
     missingAddonDir || (config !== null && showSettings && view !== "about");
-  const currentTab =
-    view === "about" ? ABOUT_TAB : (TABS.find((tab) => tab.id === view) ?? TABS[0]);
 
-  /** 设置页标题区：关于页沿用同一套文案位置，只是换成「关于」 */
-  const headerCaption = showAboutPage
-    ? ABOUT_TAB.caption
-    : showSettingsPage
-      ? "本地存储与游戏目录"
-      : currentTab.caption;
-  const headerTitle = showAboutPage ? ABOUT_TAB.label : showSettingsPage ? "设置" : currentTab.label;
+  const showSettingsStack = showSettingsPage || showAboutPage;
 
   /**
    * 页面标题区：用渲染函数而不是内部组件。
@@ -289,38 +594,36 @@ function App() {
    * <p>如果写成 App 内部的 <PageHeader />，每次 App 重渲染（例如弹 toast）都会生成
    * 新的组件类型，React 会卸载并重建整棵子树，导致面板里的输入、勾选、创建状态全部丢失。
    */
-  function renderPageHeader() {
+  function renderHeader(caption: string, title: string, withBack = false) {
     return (
       <header className="flex shrink-0 items-end justify-between gap-4 px-1 pt-1">
         <div className="min-w-0">
           <p className="mb-1 text-[10.5px] font-semibold tracking-[0.16em] text-faint uppercase">
-            {headerCaption}
+            {caption}
           </p>
           <h1 className="truncate text-[22px] leading-tight font-semibold text-ink">
-            {headerTitle}
+            {title}
           </h1>
         </div>
         <div className="flex min-w-0 items-center gap-2">
           {/* 关于页是从设置页钻进来的二级页面，必须给出显式返回入口 */}
-          {showAboutPage && (
+          {withBack && (
             <button
               className="btn btn-glass btn-sm shrink-0"
-              onClick={() => setView("mods")}
+              onClick={closeAbout}
               title="返回设置"
             >
               <Icon name="chevron" size={13} className="rotate-180" />
               返回设置
             </button>
           )}
-          <TopbarMeta>
-            <Icon name="folder" size={13} className="shrink-0 text-faint" />
-            <span
-              className={"truncate " + (config?.addonDir ? "" : "text-faint")}
-              title={config?.addonDir ?? ""}
-            >
-              {config?.addonDir ?? "正在连接本地后端…"}
-            </span>
-          </TopbarMeta>
+          <GameDirQuickSwitch
+            currentPath={topbarDir ?? null}
+            label={config ? "尚未设置游戏目录" : "正在连接本地后端…"}
+            entries={config?.gameDirHistory ?? []}
+            onSelect={selectGameDirFromHeader}
+            onOpenHistory={() => setQuickHistoryOpen(true)}
+          />
           {/* 顶部导航时，主题入口已在顶栏，这里不重复 */}
           {!navTop && (
             <button
@@ -337,28 +640,40 @@ function App() {
     );
   }
 
-  /** 页面主体：按当前 view 分发到各面板（同样用渲染函数，避免重挂） */
-  function renderContent() {
+  function renderPageHeader(page: View) {
+    const tab =
+      page === "about" ? ABOUT_TAB : (TABS.find((item) => item.id === page) ?? MODS_TAB);
+    return renderHeader(tab.caption, tab.label);
+  }
+
+  function renderSettingsHeader() {
+    return renderHeader("本地存储与游戏目录", "设置");
+  }
+
+  function renderAboutHeader() {
+    return renderHeader(ABOUT_TAB.caption, ABOUT_TAB.label, true);
+  }
+
+  /** 页面主体：普通菜单页按 page 分发到各面板（设置/关于由独立栈渲染） */
+  function renderContent(page: View) {
     return (
       <div className="min-h-0 flex-1">
-        {showAboutPage ? (
-          <AboutPanel onNotify={notify} onUpdateFound={setPendingUpdate} />
-        ) : showSettingsPage && config ? (
-          /* 设置页的标题区要跟着内容一起滚并吸顶，所以传进去由滚动容器渲染 */
-          <SettingsCard
+        {page === "launch" ? (
+          <StableLaunchPanel
             config={config}
-            onSaved={handleSaved}
-            onConfigChange={handleConfigChange}
             onNotify={notify}
-            header={renderPageHeader()}
-            onOpenAbout={() => setView("about")}
+            onOpenSettings={openSettingsFromLaunch}
+            onConfigChanged={setConfig}
           />
-        ) : view === "snapshots" ? (
-          <SnapshotPanel onNotify={notify} onRestored={() => setRefreshKey((k) => k + 1)} />
-        ) : view === "servers" ? (
-          <ServerPanel onNotify={notify} />
-        ) : view === "workshop" ? (
-          <WorkshopPanel
+        ) : page === "snapshots" ? (
+          <StableSnapshotPanel
+            onNotify={notify}
+            onRestored={() => setRefreshKey((k) => k + 1)}
+          />
+        ) : page === "servers" ? (
+          <StableServerPanel onNotify={notify} />
+        ) : page === "workshop" ? (
+          <StableWorkshopPanel
             onNotify={notify}
             onDownloaded={() => setRefreshKey((k) => k + 1)}
             onOpenDownloads={() => selectView("downloads")}
@@ -367,16 +682,172 @@ function App() {
             dataSource={config?.workshopDataSource ?? "laoyutang"}
             translateEnabled={config?.workshopTranslateEnabled ?? true}
           />
-        ) : view === "downloads" ? (
-          <DownloadPanel onNotify={notify} onDownloaded={() => setRefreshKey((k) => k + 1)} />
-        ) : view === "conflicts" ? (
-          <ConflictPanel onNotify={notify} />
-        ) : view === "recycle" ? (
-          <RecyclePanel onNotify={notify} onRestored={() => setRefreshKey((k) => k + 1)} />
-        ) : view === "tools" ? (
-          <ToolboxPanel onNotify={notify} onChanged={() => setRefreshKey((k) => k + 1)} />
-        ) : (
-          <ModList
+        ) : page === "downloads" ? (
+          <StableDownloadPanel
+            onNotify={notify}
+            onDownloaded={() => setRefreshKey((k) => k + 1)}
+          />
+        ) : page === "conflicts" ? (
+          <StableConflictPanel onNotify={notify} />
+        ) : page === "recycle" ? (
+          <StableRecyclePanel
+            onNotify={notify}
+            onRestored={() => setRefreshKey((k) => k + 1)}
+          />
+        ) : page === "tools" ? (
+          <StableToolboxPanel
+            onNotify={notify}
+            onChanged={() => setRefreshKey((k) => k + 1)}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  /** 页面进入动画的 class：非激活页不挂 class，回来时重新触发 CSS animation */
+  function pageEnterClass(active: boolean) {
+    if (!active) return undefined;
+    return navOrigin
+      ? navTop
+        ? "page-nav-enter-top"
+        : "page-nav-enter"
+      : "page-enter";
+  }
+
+  /**
+   * 页面层样式。
+   *
+   * <p>隐藏页使用绝对定位 + visibility:hidden，而不是 display:none：
+   * 保留真实布局宽度和内部滚动位置，避免隐藏期间 ResizeObserver 读到 0 后
+   * 重排整张列表。absolute 让隐藏页不参与当前页的 flex 高度分配。
+   */
+  function pageLayerStyle(active: boolean): CSSProperties {
+    return {
+      ...(active
+        ? {}
+        : {
+            position: "absolute",
+            inset: 0,
+            visibility: "hidden",
+            pointerEvents: "none",
+            zIndex: 0,
+          }),
+      ...(active && navOrigin
+        ? {
+            "--nav-origin-width": `${navOrigin.width}px`,
+            "--nav-origin-height": `${navOrigin.height}px`,
+          }
+        : {}),
+    } as CSSProperties;
+  }
+
+  /** 首次访问后常驻的普通菜单页 */
+  function renderCachedPage(page: View, active: boolean) {
+    return (
+      <div
+        key={page}
+        data-page={page}
+        className={cx(
+          "flex min-h-0 min-w-0 flex-1 flex-col gap-3.5",
+          pageEnterClass(active),
+        )}
+        style={pageLayerStyle(active)}
+        aria-hidden={!active}
+      >
+        {renderPageHeader(page)}
+        {renderContent(page)}
+      </div>
+    );
+  }
+
+  /**
+   * 设置/关于栈：设置页始终保留在下面，关于页作为真实 DOM 的覆盖层左右滑动。
+   *
+   * <p>这样设置页的长滚动位置、玻璃卡片的 backdrop-filter、输入状态都不会被
+   * 截图或卸载破坏；返回时只是把关于层移走，设置页原地露出。
+   */
+  function renderSettingsStack() {
+    if (!config) return null;
+    const aboutMounted = aboutPhase !== "closed";
+    const settingsEntry = navOrigin
+      ? navTop
+        ? "page-nav-enter-top"
+        : "page-nav-enter"
+      : "page-enter";
+    const settingsEntryStyle = navOrigin
+      ? ({
+          "--nav-origin-width": `${navOrigin.width}px`,
+          "--nav-origin-height": `${navOrigin.height}px`,
+        } as CSSProperties)
+      : undefined;
+    return (
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className={cx(
+            "subpage-settings flex min-h-0 min-w-0 flex-1 flex-col",
+            settingsEntry,
+            aboutMounted && "is-busy",
+            aboutPhase === "open" && "is-hidden",
+          )}
+          style={settingsEntryStyle}
+          aria-hidden={aboutPhase === "open"}
+        >
+          <SettingsCard
+            config={config}
+            onSaved={handleSaved}
+            onConfigChange={handleConfigChange}
+            onNotify={notify}
+            header={renderSettingsHeader()}
+            initialScrollTop={0}
+            onOpenAbout={openAbout}
+          />
+        </div>
+
+        {aboutMounted && (
+          <div className="subpage-stage">
+            <div
+              className={cx(
+                "subpage-about flex min-h-0 min-w-0 flex-col gap-3.5",
+                aboutSlide && "is-open",
+                aboutPhase === "closing" && "is-closing",
+                (aboutPhase === "opening" || aboutPhase === "closing") && "is-covered",
+                aboutCoverInstant && "is-cover-instant",
+              )}
+              aria-hidden={aboutPhase === "closing"}
+            >
+              {renderAboutHeader()}
+              <div className="min-h-0 flex-1">
+                <AboutPanel onNotify={notify} onUpdateFound={setPendingUpdate} />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  /**
+   * Mod 库页单独保留挂载。
+   *
+   * <p>Mod 库首屏会生成 170+ 行表格，切走时直接卸载、返回时整表重建，
+   * 会在这 0.36s 的展开动画里插入一个长任务，表现为动画卡一帧。
+   * 这里用绝对定位 + visibility:hidden 隐藏而非卸载，返回时只切换可见性，
+   * 不重建 React 子树。
+   */
+  function renderModsPage(active: boolean) {
+    return (
+      <div
+        data-page="mods"
+        className={cx(
+          "flex min-h-0 min-w-0 flex-1 flex-col gap-3.5",
+          pageEnterClass(active),
+        )}
+        style={pageLayerStyle(active)}
+        aria-hidden={!active}
+      >
+        {renderHeader(MODS_TAB.caption, MODS_TAB.label)}
+        <div className="min-h-0 flex-1">
+          <StableModList
             addonDir={config?.addonDir ?? ""}
             refreshKey={refreshKey}
             booting={booting}
@@ -384,7 +855,30 @@ function App() {
             onImportFiles={pickAndImport}
             onOpenWorkshop={openWorkshopPage}
           />
+        </div>
+      </div>
+    );
+  }
+
+  /** 页面层：已访问过的菜单页常驻，设置/关于走独立的左右滑动栈 */
+  function renderPageLayer() {
+    const modsActive = !showSettingsStack && view === "mods";
+    // 按首次访问顺序追加，避免后访问的页面插到现有页面前面导致真实 DOM 被移动，
+    // 进而重置正在隐藏页里的 scrollTop。
+    const cachedPages = [...visitedPages];
+    if (CACHED_VIEWS.includes(view) && !cachedPages.includes(view)) {
+      cachedPages.push(view);
+    }
+    return (
+      <div
+        ref={pageViewportRef}
+        className="page-viewport flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        {renderModsPage(modsActive)}
+        {cachedPages.map((page) =>
+          renderCachedPage(page, !showSettingsStack && view === page),
         )}
+        {showSettingsStack && renderSettingsStack()}
       </div>
     );
   }
@@ -418,7 +912,7 @@ function App() {
               sections={sections}
               activeId={showSettingsPage || showAboutPage ? null : view}
               disabled={config === null}
-              onSelect={(id) => selectView(id as View)}
+              onSelect={(id, origin) => selectView(id as View, origin)}
               onOpenTheme={() => setShowTheme(true)}
               onToggleSettings={toggleSettings}
               settingsActive={showSettingsPage || showAboutPage}
@@ -427,9 +921,7 @@ function App() {
               onUpdateFound={setPendingUpdate}
             />
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3.5">
-              {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
-              {!showSettingsPage && renderPageHeader()}
-              {renderContent()}
+              {renderPageLayer()}
             </div>
           </div>
         ) : (
@@ -438,7 +930,7 @@ function App() {
               sections={sections}
               activeId={showSettingsPage || showAboutPage ? null : view}
               disabled={config === null}
-              onSelect={(id) => selectView(id as View)}
+              onSelect={(id, origin) => selectView(id as View, origin)}
               onOpenTheme={() => setShowTheme(true)}
               onToggleSettings={toggleSettings}
               settingsActive={showSettingsPage || showAboutPage}
@@ -446,11 +938,7 @@ function App() {
               onNotify={notify}
               onUpdateFound={setPendingUpdate}
             />
-            <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-              {/* 设置页的标题区在滚动容器内吸顶，这里不再重复渲染 */}
-              {!showSettingsPage && renderPageHeader()}
-              {renderContent()}
-            </div>
+            {renderPageLayer()}
           </>
         )}
       </main>
@@ -462,6 +950,18 @@ function App() {
         onClose={() => setPendingUpdate(null)}
         onNotify={notify}
       />
+      {quickHistoryOpen && (
+        <GameDirHistoryDialog
+          entries={config?.gameDirHistory ?? []}
+          currentPath={topbarDir ?? null}
+          busyPath={quickHistoryBusyPath}
+          busyAction={quickHistoryBusyAction}
+          onClose={() => setQuickHistoryOpen(false)}
+          onUse={(path) => void useQuickHistoryDir(path)}
+          onDelete={(path) => void deleteQuickHistoryDir(path)}
+          onOpen={(path) => void openQuickHistoryDir(path)}
+        />
+      )}
       <Toast toast={toast} onDismiss={dismissToast} />
     </div>
   );

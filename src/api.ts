@@ -28,8 +28,36 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   return result.data as T;
 }
 
+export type GameModDirKey = "root" | "disabled" | "workshop";
+
+/** 游戏目录下自动定位的 Mod 目录；root / disabled / workshop 与后端契约一致 */
+export interface GameModDir {
+  key: GameModDirKey;
+  path: string;
+}
+
+/** 游戏根目录历史记录；由后端 app_config.game_dir_history 持久化 */
+export interface GameDirHistoryEntry {
+  path: string;
+  /** 选择时间，epoch 毫秒 */
+  selectedAt: number;
+}
+
 export interface AppConfig {
+  /** Left 4 Dead 2 游戏根目录（包含 left4dead2 文件夹） */
+  gameDir?: string | null;
+  /** 由游戏根目录派生的 addons 目录 */
   addonDir: string | null;
+  /** 当前启用的启动程序路径（自定义优先，否则自动 left4dead2.exe） */
+  gameExe?: string | null;
+  /** 当前是否使用用户自定义启动程序 */
+  gameExeCustom?: boolean | null;
+  /** 当前启动程序是否真实存在；旧后端可能不返回该字段 */
+  gameExeExists?: boolean | null;
+  /** 最近选择的游戏根目录，最新的在前 */
+  gameDirHistory?: GameDirHistoryEntry[];
+  /** 游戏目录下自动定位的 Mod 目录：根目录、disabled、workshop */
+  modDirs?: GameModDir[];
   /** 回收站自动清理保留天数：0 表示永不自动清理 */
   recycleRetentionDays?: number;
   /** 是否开启全局 HTTP 代理 */
@@ -70,6 +98,16 @@ export interface AppConfig {
   workshopTranslateCustomModelId?: string | null;
   /** 是否已保存自定义 AI API Key；后端不回传 Key */
   workshopTranslateCustomApiKeySet?: boolean;
+}
+
+/** 保存自定义启动程序，返回完整配置；path 为空表示恢复自动识别 */
+export async function saveGameExe(path: string): Promise<AppConfig> {
+  return apiPost<AppConfig>("/api/v1/toolConfig/gameExe", { path });
+}
+
+/** 删除一条游戏目录历史记录，返回删除后的完整配置 */
+export async function deleteGameDirHistory(path: string): Promise<AppConfig> {
+  return apiPost<AppConfig>("/api/v1/toolConfig/gameDirHistory/delete", { path });
 }
 
 /** 工坊翻译服务商；值与后端 WorkshopTranslateProviderEnum 保持一致 */

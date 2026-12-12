@@ -1712,6 +1712,269 @@ input.checkbox:disabled {
   animation: glass-in 0.18s ease-out both;
 }
 
+/* 弹窗共享元素打开：从触发按钮的矩形展开到弹窗最终位置。
+   页面内容随容器等比缩放，起始裁切到按钮高度，避免先出现一张完整大卡片再淡入。 */
+@keyframes popup-open {
+  0% {
+    transform: translate3d(var(--popup-dx, 0px), var(--popup-dy, 0px), 0)
+      scale(var(--popup-scale, 1));
+    clip-path: inset(0 0 var(--popup-clip-bottom, 0%) 0 round 12px);
+    border-radius: 12px;
+    background-color: var(--bg-a);
+  }
+  72% {
+    background-color: var(--bg-a);
+  }
+  100% {
+    transform: none;
+    clip-path: inset(0 0 0 0 round var(--radius-lg));
+    border-radius: var(--radius-lg);
+    background-color: transparent;
+  }
+}
+
+.popup-from-trigger {
+  transform-origin: 0 0;
+  animation: popup-open 0.34s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+}
+
+@keyframes popup-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.popup-backdrop {
+  animation: popup-backdrop-in 0.2s ease-out backwards;
+}
+
+/* 编辑器放大：占满 WebView 内容区，去掉弹窗边缘留白、圆角与投影。
+   使用 dvh 兼容窗口高度变化，旧 WebView 回退到 vh。 */
+.modal-backdrop-maximized {
+  /* 全屏时遮住底层页面，避免毛玻璃透出后面的标题和导航文字 */
+  background: linear-gradient(152deg, var(--bg-a) 0%, var(--bg-b) 46%, var(--bg-c) 100%);
+  backdrop-filter: none;
+}
+
+.modal-maximized {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 菜单切换页面：标题区与内容区作为一层整体入场。
+   同级页面没有前后空间关系，不做左右滑屏，只用「轻微上浮 + 淡入」表达切换完成。 */
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.page-enter {
+  animation: page-enter 0.22s cubic-bezier(0.4, 0, 0.2, 1) backwards;
+}
+
+/* 从菜单项展开：点击侧栏 / 顶栏入口时，新页面像手机里的整页容器一样，
+   先以被点菜单项宽度露出一整列页面（连同页头），再从左向右展开到整个内容区。
+   页面内容本身不缩放，文字始终按最终尺寸排版，避免“缩略图放大”的观感。
+   动画使用 backwards：结束后不保留 clip-path / transform / 临时底色，
+   页面内 sticky 和 backdrop-filter 恢复正常包含块。 */
+@keyframes page-nav-reveal {
+  0% {
+    clip-path: inset(
+      0
+      calc(100% - var(--nav-origin-width, 196px))
+      0
+      0
+      round 0 12px 12px 0
+    );
+    transform: translate3d(-24px, 0, 0);
+    background-color: var(--bg-a);
+  }
+  100% {
+    clip-path: inset(0 0 0 0 round 0);
+    transform: none;
+    background-color: transparent;
+  }
+}
+
+.page-nav-enter {
+  animation: page-nav-reveal 0.36s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+}
+
+/* 顶栏布局：菜单在顶部时改为纵向展开。新页面先从页头位置露出一条全宽横带，
+   再从上向下展开到整个内容区；横带略向上偏移，像从顶栏下方压下来。 */
+@keyframes page-nav-reveal-top {
+  0% {
+    clip-path: inset(
+      0
+      0
+      calc(100% - var(--nav-origin-height, 72px))
+      0
+      round 0 0 12px 12px
+    );
+    transform: translate3d(0, -12px, 0);
+    background-color: var(--bg-a);
+  }
+  100% {
+    clip-path: inset(0 0 0 0 round 0);
+    transform: none;
+    background-color: transparent;
+  }
+}
+
+.page-nav-enter-top {
+  animation: page-nav-reveal-top 0.36s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+}
+
+/* 设置 → 关于：关于页是二级页面，整页从右侧滑入、返回时向右滑出。
+   两页都保持真实 DOM：设置页原地不动，只移动关于层，避免玻璃卡片被截图后
+   重复采样出现文字重影；关于层带一层临时底面，滑入时完整盖住下面的设置页。 */
+.page-viewport {
+  position: relative;
+}
+
+/* 关于层的独立裁切舞台：只裁关于页，不要给下面的设置页套 overflow/clip，
+   否则会改变设置页玻璃卡片的合成方式，顶部吸顶区会出现文字重影。 */
+.subpage-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  clip-path: inset(0);
+  pointer-events: none;
+}
+
+.subpage-settings {
+  z-index: 1;
+}
+
+.subpage-settings.is-busy {
+  pointer-events: none;
+}
+
+/* 打开关于时，设置页吸顶条的 backdrop-filter 会被上方关于层的合成层重新采样，
+   长列表滚到中段时容易出现文字重影；过渡期间改用同色系实底，保留渐隐但不重新采样。 */
+.subpage-settings.is-busy .sticky [aria-hidden="true"][style*="backdrop-filter"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: linear-gradient(
+    152deg,
+    var(--bg-a) 0%,
+    var(--bg-b) 46%,
+    var(--bg-c) 100%
+  ) !important;
+}
+
+.subpage-settings.is-hidden {
+  visibility: hidden;
+}
+
+.subpage-about {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  transform: translate3d(100%, 0, 0);
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.subpage-about.is-open {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+
+/* 返回比进入略快，和原生二级页的退回节奏接近 */
+.subpage-about.is-closing {
+  transition-duration: 0.3s;
+}
+
+.subpage-about::before {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(
+    152deg,
+    var(--bg-a) 0%,
+    var(--bg-b) 46%,
+    var(--bg-c) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.subpage-about.is-covered::before {
+  opacity: 1;
+}
+
+.subpage-about.is-cover-instant::before {
+  transition: none;
+}
+
+/* 关于层左缘的投影：滑入/滑出时把两页的层级关系表现出来，静止后随底面一起消失 */
+.subpage-about::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  width: 28px;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.28), transparent);
+  opacity: 0;
+  transform: translateX(-100%);
+  transition: opacity 0.18s ease;
+}
+
+.subpage-about.is-open.is-covered::after,
+.subpage-about.is-closing.is-covered::after {
+  opacity: 1;
+}
+
+.subpage-about.is-cover-instant::after {
+  transition: none;
+}
+
+.subpage-about > * {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter,
+  .page-nav-enter,
+  .page-nav-enter-top,
+  .animate-glass-in,
+  .popup-from-trigger,
+  .popup-backdrop {
+    animation: none;
+  }
+
+  .subpage-about,
+  .subpage-about::before {
+    transition: none;
+  }
+}
+
 .animate-toast-in {
   animation: toast-in 0.18s ease-out both;
 }
@@ -1909,3 +2172,218 @@ input.checkbox:disabled {
   animation: progress-indeterminate 1.25s ease-in-out infinite;
   transition: none;
 }
+
+/* ============================================================
+   启动游戏页
+   - 固定深色主视觉：L4D2 的游戏氛围不跟随浅色主题变亮
+   - 网格与暗红径向光只做背景，不参与交互
+   ============================================================ */
+.launch-hero {
+  border-color: rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(105% 180% at 88% 8%, rgba(176, 46, 40, 0.42), transparent 56%),
+    radial-gradient(80% 130% at 8% 0%, rgba(197, 151, 62, 0.13), transparent 58%),
+    linear-gradient(118deg, #12151a 0%, #191d24 55%, #241819 100%);
+  box-shadow: 0 22px 48px -30px rgba(10, 13, 18, 0.9);
+}
+
+.launch-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.55;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 38px 38px;
+  mask-image: linear-gradient(to right, rgba(0, 0, 0, 0.7), transparent 82%);
+}
+
+.launch-hero::after {
+  content: "";
+  position: absolute;
+  right: -140px;
+  bottom: -280px;
+  width: 460px;
+  height: 460px;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(167, 45, 39, 0.34), transparent 66%);
+  filter: blur(8px);
+}
+
+.launch-emblem-orbit {
+  animation: launch-emblem-spin 28s linear infinite;
+}
+
+@keyframes launch-emblem-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-emblem-orbit {
+    animation: none;
+  }
+}
+
+/* ============================================================
+   代码编辑器
+   - 外层玻璃框 + 内层输入区；语法色全部来自主题 token
+   - 逻辑行不换行，横向滚动交给 .code-editor-scroll，避免行号错位
+   ============================================================ */
+.code-editor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--card-bg) var(--glass-level), transparent);
+  box-shadow: inset 0 1px 0 var(--glass-hi);
+  -webkit-backdrop-filter: blur(var(--blur)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur)) var(--vibrancy);
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.code-editor:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--glow);
+}
+
+/* 弹窗放大时，编辑区吃掉标题栏与底部信息之外的剩余高度 */
+.code-editor-fill {
+  flex: 1;
+  min-height: 0;
+}
+
+.code-editor-fill .code-editor-scroll {
+  flex: 1;
+}
+
+.code-editor-scroll {
+  min-height: 0;
+  overflow: auto;
+  background: var(--inset);
+  overscroll-behavior: contain;
+}
+
+.code-editor-stage {
+  display: flex;
+  align-items: stretch;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+}
+
+.code-editor-gutter {
+  flex: 0 0 46px;
+  padding: 12px 10px 12px 0;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card-bg-soft) 70%, transparent);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 21.25px;
+  text-align: right;
+  user-select: none;
+  white-space: pre;
+}
+
+.code-editor-gutter span {
+  display: block;
+  height: 21.25px;
+}
+
+.code-editor-input {
+  min-width: 0;
+  text-align: left;
+}
+
+.code-editor-pre,
+.code-editor-textarea {
+  margin: 0;
+  border: 0;
+  font-family: var(--font-mono) !important;
+  font-size: 12.5px !important;
+  font-variant-ligatures: none;
+  letter-spacing: 0 !important;
+  line-height: 21.25px !important;
+  overflow-wrap: normal !important;
+  tab-size: 2;
+  white-space: pre !important;
+  word-break: normal !important;
+}
+
+.code-editor-textarea {
+  caret-color: var(--accent);
+}
+
+.code-editor-textarea::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.code-editor-pre .token.comment,
+.code-editor-pre .token.prolog,
+.code-editor-pre .token.doctype,
+.code-editor-pre .token.cdata {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.code-editor-pre .token.punctuation {
+  color: var(--text-dim);
+}
+
+.code-editor-pre .token.property,
+.code-editor-pre .token.tag,
+.code-editor-pre .token.boolean,
+.code-editor-pre .token.number,
+.code-editor-pre .token.constant,
+.code-editor-pre .token.symbol,
+.code-editor-pre .token.deleted {
+  color: var(--warn);
+}
+
+.code-editor-pre .token.selector,
+.code-editor-pre .token.attr-name,
+.code-editor-pre .token.string,
+.code-editor-pre .token.char,
+.code-editor-pre .token.builtin,
+.code-editor-pre .token.inserted {
+  color: var(--ok);
+}
+
+.code-editor-pre .token.operator,
+.code-editor-pre .token.entity,
+.code-editor-pre .token.url {
+  color: var(--info);
+}
+
+.code-editor-pre .token.atrule,
+.code-editor-pre .token.attr-value,
+.code-editor-pre .token.keyword,
+.code-editor-pre .token.command {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.code-editor-pre .token.function,
+.code-editor-pre .token.class-name {
+  color: var(--violet);
+}
+
+.code-editor-pre .token.regex,
+.code-editor-pre .token.important,
+.code-editor-pre .token.variable {
+  color: var(--danger);
+}
+
+.code-editor-pre .token.label {
+  color: var(--accent-hi);
+}
+
+

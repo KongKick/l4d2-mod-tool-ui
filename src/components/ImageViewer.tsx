@@ -3,6 +3,13 @@ import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { cx } from "../lib/cx";
+import {
+  ensurePopupExitObserver,
+  getPopupOrigin,
+  measurePopupCard,
+  refreshPopupGeometry,
+  rememberPopupBackdrop,
+} from "../lib/popupMotion";
 
 /* ============================================================
    通用图片浏览器
@@ -97,6 +104,80 @@ export function ImageViewer({
   const stripRef = useRef<HTMLDivElement>(null);
   const thumbRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+
+  // 图片查看器同样是按钮弹出的全屏面板；复用 Modal 的按钮 → 面板共享元素动效。
+  // 它不经过 ui.tsx 的 Modal，所以这里单独挂同一套 origin / 离场残影逻辑。
+  useLayoutEffect(() => {
+    const card = rootRef.current;
+    if (!card) return;
+    if (card.dataset.popupBound === "true") return;
+    card.dataset.popupBound = "true";
+    ensurePopupExitObserver();
+    card.dataset.popupCard = "true";
+    card.dataset.popupZ = String(zIndex);
+    rememberPopupBackdrop(card);
+    measurePopupCard(card);
+
+    const origin = getPopupOrigin();
+    if (!origin) return;
+    card.classList.remove("animate-glass-in");
+    const rect = card.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const scale = Math.max(0.03, Math.min(0.6, origin.width / rect.width));
+    const scaledHeight = rect.height * scale;
+    const clipBottom =
+      scaledHeight > origin.height
+        ? Math.min(92, Math.max(0, (1 - origin.height / scaledHeight) * 100))
+        : 0;
+
+    card.dataset.popupOrigin = JSON.stringify(origin);
+    card.style.setProperty("--popup-dx", `${origin.left - rect.left}px`);
+    card.style.setProperty("--popup-dy", `${origin.top - rect.top}px`);
+    card.style.setProperty("--popup-scale", `${scale}`);
+    card.style.setProperty("--popup-clip-bottom", `${clipBottom}%`);
+    card.dataset.popupOpening = "true";
+    card.classList.add("popup-from-trigger");
+
+    let openingTimer = 0;
+    const finishOpen = () => {
+      if (card.dataset.popupOpening !== "true") return;
+      delete card.dataset.popupOpening;
+      if (openingTimer) window.clearTimeout(openingTimer);
+      if (card.isConnected) measurePopupCard(card);
+    };
+    const onAnimationEnd = (event: AnimationEvent) => {
+      if (event.target !== card) return;
+      card.classList.remove("popup-from-trigger");
+      finishOpen();
+    };
+    card.addEventListener("animationend", onAnimationEnd);
+    openingTimer = window.setTimeout(finishOpen, 420);
+  }, [zIndex]);
+
+  useEffect(() => {
+    const card = rootRef.current;
+    if (!card) return;
+    const observer = new ResizeObserver(() => {
+      if (card.dataset.popupOpening === "true") {
+        refreshPopupGeometry(card);
+        return;
+      }
+      measurePopupCard(card);
+    });
+    observer.observe(card);
+    const onResize = () => {
+      if (card.dataset.popupOpening === "true") {
+        refreshPopupGeometry(card);
+        return;
+      }
+      measurePopupCard(card);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
   /** 缩放前记录滚动位置比例，缩放后按新内容尺寸恢复，避免放大时总是跳回中心 */
   const zoomAnchorRef = useRef<ZoomAnchor | null>(null);
   /** Ctrl+滚轮累计量，避免触控板每个小 delta 都跳 10% */

@@ -25,6 +25,8 @@ export type IconName =
   | "plus"
   | "minus"
   | "close"
+  | "maximize"
+  | "restore"
   | "chevron"
   | "clock"
   | "shield"
@@ -35,6 +37,7 @@ export type IconName =
   | "more"
   | "hash"
   | "edit"
+  | "code"
   | "eye"
   | "eyeOff"
   | "share"
@@ -73,6 +76,8 @@ const PATHS: Record<IconName, string> = {
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
+  maximize: "M9 4H4v5M15 4h5v5M20 15v5h-5M4 15v5h5",
+  restore: "M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5",
   chevron: "M9 6l6 6-6 6",
   clock: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 7.8V12l3 1.8",
   shield: "M12 3.5l7 3v5.3c0 4-3 7-7 8.7-4-1.7-7-4.7-7-8.7V6.5zM9 12l2.2 2.2L15.5 10",
@@ -84,6 +89,7 @@ const PATHS: Record<IconName, string> = {
   hash: "M9.5 4 7.5 20M16.5 4l-2 16M4.5 9h15M3.5 15h15",
   sort: "M4 6.5h13M4 12h9M4 17.5h5M18 9v8m0 0 2.5-2.5M18 17l-2.5-2.5",
   edit: "M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3",
+  code: "M8.5 7 4 12l4.5 5M15.5 7l4.5 5-4.5 5M13.5 4l-3 16",
   eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   eyeOff:
     "M4 4l16 16M10.6 6.1A9.7 9.7 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-3 3.4M6.3 7.7A16 16 0 0 0 2.5 12S6 18 12 18c1.6 0 3-.4 4.3-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2",

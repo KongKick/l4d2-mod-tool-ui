@@ -18,8 +18,12 @@ import {
   saveWorkshopDataSource,
   saveWorkshopDns,
   saveWorkshopTranslate,
+  deleteGameDirHistory,
   type AppConfig,
   type DataDirStatus,
+  type GameDirHistoryEntry,
+  type GameModDir,
+  type GameModDirKey,
   type NetworkAccelerationMode,
   type NetworkAccelerationStatus,
   type NetworkProxyTestResult,
@@ -31,6 +35,7 @@ import {
 } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
+import { GameDirHistoryDialog } from "./GameDirHistoryDialog";
 import { MaintenanceCard } from "./MaintenanceCard";
 import { ConfirmDialog, Panel, Switch } from "./ui";
 import { cx } from "../lib/cx";
@@ -67,6 +72,48 @@ function fileNameOf(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+/** 游戏目录卡片里三个派生 Mod 目录的展示文案 */
+const GAME_MOD_DIR_META: Record<GameModDirKey, { label: string; hint: string; dot: string }> = {
+  root: { label: "启用", hint: "游戏加载", dot: "var(--accent)" },
+  disabled: { label: "已禁用", hint: "保留但不加载", dot: "var(--text-faint)" },
+  workshop: { label: "创意工坊", hint: "只读", dot: "var(--violet)" },
+};
+
+/** 用与输入路径一致的分隔符拼接子目录，避免 Windows 路径混用斜杠 */
+function joinFsPath(base: string, child: string): string {
+  const trimmed = base.replace(/[\\/]+$/, "");
+  return trimmed + (trimmed.includes("\\") ? "\\" : "/") + child;
+}
+
+/** 把绝对路径压缩成相对游戏根目录的短路径；无法匹配时保留原路径 */
+function relativeToGameRoot(path: string, gameDir: string | null): string {
+  if (!gameDir) return path;
+  const normalize = (value: string) => value.replace(/\//g, "\\").replace(/\\+$/, "");
+  const target = normalize(path);
+  const base = normalize(gameDir);
+  if (target.toLowerCase() === base.toLowerCase()) return "";
+  if (target.toLowerCase().startsWith(base.toLowerCase() + "\\")) {
+    return target.slice(base.length + 1);
+  }
+  return path;
+}
+
+/** 旧版只返回 addonDir 时，从标准目录结构反推游戏根目录 */
+function deriveGameRootFromAddons(addonDir: string | null | undefined): string | null {
+  if (!addonDir) return null;
+  const match = addonDir.replace(/[\\/]+$/, "").match(/^(.*)[\\/]left4dead2[\\/]addons$/i);
+  return match ? match[1] : null;
+}
+
+/** 后端未返回 modDirs 时的兼容展示：addons 根、disabled、workshop */
+function deriveModDirs(addonDir: string): GameModDir[] {
+  return [
+    { key: "root", path: addonDir },
+    { key: "disabled", path: joinFsPath(addonDir, "disabled") },
+    { key: "workshop", path: joinFsPath(addonDir, "workshop") },
+  ];
+}
+
 /** 标题栏玻璃层完全显现所需的滚动距离（px）：滚过这一段后毛玻璃达到最浓 */
 const HEADER_GLASS_RANGE = 28;
 
@@ -82,6 +129,8 @@ interface Props {
   onNotify: (msg: string) => void;
   /** 页面标题区：渲染在滚动容器内部并 sticky 吸顶，内容从它下方滑过时被过渡层遮住 */
   header?: ReactNode;
+  /** 从关于页返回时恢复设置页的滚动位置；0 表示回到顶部 */
+  initialScrollTop?: number;
   /** 跳转到关于页 */
   onOpenAbout: () => void;
 }
@@ -187,11 +236,35 @@ const TRANSLATE_SOURCE_LANGUAGES: { value: WorkshopTranslateLanguage; label: str
   ...TRANSLATE_TARGET_LANGUAGES,
 ];
 
-export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header, onOpenAbout }: Props) {
+export function SettingsCard({
+  config,
+  onSaved,
+  onConfigChange,
+  onNotify,
+  header,
+  initialScrollTop = 0,
+  onOpenAbout,
+}: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   const { themes } = useTheme();
   const lightThemes = themes.filter((theme) => theme.mode === "light");
   const darkThemes = themes.filter((theme) => theme.mode === "dark");
+  // 后端返回的 gameDir 是权威值；旧后端只返回 addonDir 时反推一次，保证升级过渡期也能展示
+  const gameDir = config.gameDir?.trim() || deriveGameRootFromAddons(config.addonDir);
+  const modDirs =
+    config.modDirs && config.modDirs.length > 0
+      ? config.modDirs
+      : config.addonDir
+        ? deriveModDirs(config.addonDir)
+        : [];
+  // 旧配置可能只有自定义 addons 目录，没有可反推的游戏根目录；此时仍允许打开当前 Mod 目录
+  const primaryDir = gameDir ?? config.addonDir;
+  // 游戏目录历史弹窗：切换历史目录时留在设置页，方便立即看到新的 Mod 目录
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyBusyPath, setHistoryBusyPath] = useState<string | null>(null);
+  const [historyBusyAction, setHistoryBusyAction] = useState<"use" | "delete" | null>(null);
+  const historyBusyRef = useRef<string | null>(null);
+  const gameDirHistory: GameDirHistoryEntry[] = config.gameDirHistory ?? [];
   // 滚动容器与标题栏过渡进度：0 = 完全透明，1 = 过渡层完全显现
   const scrollRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -399,10 +472,15 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
     setGlassProgress((prev) => (Math.abs(prev - next) < 0.005 ? prev : next));
   }, []);
 
-  /** 首次挂载时同步一次：浏览器可能恢复了上次的滚动位置，此时标题栏要直接是过渡态 */
-  useEffect(() => {
-    syncGlassProgress(scrollRef.current?.scrollTop ?? 0);
-  }, [syncGlassProgress]);
+  /** 首次挂载时同步一次：从关于页返回时恢复滚动位置，标题栏也要直接是对应状态 */
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    if (initialScrollTop > 0) {
+      scroller.scrollTop = initialScrollTop;
+    }
+    syncGlassProgress(scroller.scrollTop);
+  }, [initialScrollTop, syncGlassProgress]);
 
   function handleScroll(event: UIEvent<HTMLDivElement>) {
     syncGlassProgress(event.currentTarget.scrollTop);
@@ -960,26 +1038,77 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
     else onNotify(prefs.backgroundSplit ? "已清除浅色模式背景" : "已清除背景");
   }
 
-  async function chooseDir() {    if (!("__TAURI_INTERNALS__" in window)) {
+  /** 使用历史记录切换游戏目录：留在设置页，切换成功后刷新目录展示 */
+  async function useHistoryDir(path: string) {
+    // 同步占位，避免双击绕过按钮禁用状态提交两次
+    if (historyBusyRef.current) return;
+    historyBusyRef.current = path;
+    setHistoryBusyPath(path);
+    setHistoryBusyAction("use");
+    try {
+      const next = await apiPost<AppConfig>("/api/v1/toolConfig/gameDir", { path });
+      onConfigChange({
+        gameDir: next.gameDir,
+        addonDir: next.addonDir,
+        modDirs: next.modDirs,
+        gameDirHistory: next.gameDirHistory ?? [],
+      });
+      setHistoryOpen(false);
+      onNotify("已切换游戏目录");
+    } catch (e) {
+      onNotify("切换失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      historyBusyRef.current = null;
+      setHistoryBusyPath(null);
+      setHistoryBusyAction(null);
+    }
+  }
+
+  /** 删除一条非当前游戏目录的历史记录；弹窗保持打开，列表即时更新 */
+  async function deleteHistoryDir(path: string) {
+    if (historyBusyRef.current) return;
+    historyBusyRef.current = path;
+    setHistoryBusyPath(path);
+    setHistoryBusyAction("delete");
+    try {
+      const next = await deleteGameDirHistory(path);
+      onConfigChange({ gameDirHistory: next.gameDirHistory ?? [] });
+      onNotify("已删除历史记录");
+    } catch (e) {
+      onNotify("删除失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      historyBusyRef.current = null;
+      setHistoryBusyPath(null);
+      setHistoryBusyAction(null);
+    }
+  }
+
+  async function chooseDir() {
+    if (!("__TAURI_INTERNALS__" in window)) {
       onNotify("当前在浏览器页面中。请用 pnpm tauri dev 启动，并在弹出的原生窗口里操作");
       return;
     }
-    onNotify("正在打开目录选择框…");
+    onNotify("正在打开游戏目录选择框…");
     try {
       const picked = await open({
         directory: true,
         multiple: false,
-        title: "选择 L4D2 的 addons 目录",
+        title: "选择 Left 4 Dead 2 游戏根目录（包含 left4dead2 文件夹）",
       });
       if (picked === null) {
         onNotify("已取消");
         return;
       }
-      await apiPost("/api/v1/toolConfig/addonDir", { path: picked });
-      onSaved({ addonDir: picked });
-      onNotify("已保存");
+      const next = await apiPost<AppConfig>("/api/v1/toolConfig/gameDir", { path: picked });
+      onSaved({
+        gameDir: next.gameDir,
+        addonDir: next.addonDir,
+        modDirs: next.modDirs,
+        gameDirHistory: next.gameDirHistory ?? [],
+      });
+      onNotify("已保存游戏目录");
     } catch (e) {
-      onNotify("出错：" + String(e));
+      onNotify("出错：" + (e instanceof Error ? e.message : String(e)));
     }
   }
 
@@ -990,6 +1119,7 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
      */
     <div
       ref={scrollRef}
+      data-settings-scroll
       onScroll={handleScroll}
       className="-mt-3.5 h-[calc(100%+0.875rem)] overflow-y-auto"
     >
@@ -1076,52 +1206,156 @@ export function SettingsCard({ config, onSaved, onConfigChange, onNotify, header
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-ink">游戏目录</h2>
               <p className="mt-1 text-[12px] leading-relaxed text-dim">
-                选择 Left 4 Dead 2 的 addons 文件夹，通常位于
+                选择 Left 4 Dead 2 游戏根目录（包含
+                <code className="mx-1 rounded-[5px] border border-line bg-[var(--inset)] px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                  left4dead2
+                </code>
+                文件夹），工具会自动定位其中的
                 <code className="mx-1 rounded-[5px] border border-line bg-[var(--inset)] px-1.5 py-0.5 font-mono text-[11px] text-ink">
                   .../left4dead2/addons
                 </code>
-                设置后即可扫描、启停与导入 Mod。
+                作为 Mod 根目录。
               </p>
             </div>
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] font-semibold tracking-[0.06em] text-dim uppercase">当前目录</span>
+            <span className="text-[11px] font-semibold tracking-[0.06em] text-dim uppercase">游戏根目录</span>
             <div className="flex items-center gap-2 rounded-[10px] border border-line bg-[var(--inset)] px-3 py-2.5">
               <Icon name="folder" size={14} className="shrink-0 text-faint" />
               <span
                 className={
                   "min-w-0 flex-1 truncate font-mono text-[11.5px] " +
-                  (config.addonDir ? "text-ink" : "text-faint")
+                  (gameDir ? "text-ink" : "text-faint")
                 }
-                title={config.addonDir ?? ""}
+                title={gameDir ?? ""}
               >
-                {config.addonDir ?? "尚未设置"}
+                {gameDir ?? (config.addonDir ? "尚未绑定游戏根目录" : "尚未设置")}
               </span>
+            </div>
+            {!gameDir && config.addonDir && (
+              <p className="text-[10.5px] leading-relaxed text-faint">
+                当前沿用旧版 addons 目录；重新选择游戏根目录后会切换为
+                <code className="mx-1 rounded-[4px] border border-line bg-[var(--inset)] px-1 py-0.5 font-mono text-[10px] text-dim">
+                  left4dead2/addons
+                </code>
+                。
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <GlassButton
+              variant="glass"
+              onClick={() => setHistoryOpen(true)}
+              title="查看最近选择过的游戏根目录"
+              aria-haspopup="dialog"
+              aria-expanded={historyOpen}
+            >
+              <Icon name="clock" size={14} />
+              历史记录
+              {gameDirHistory.length > 0 && (
+                <span className="ml-0.5 rounded-full border border-line bg-[var(--card-bg-soft)] px-1.5 py-[1px] text-[10px] leading-none text-dim">
+                  {gameDirHistory.length}
+                </span>
+              )}
+            </GlassButton>
+            <div className="flex items-center gap-2">
+              <GlassButton
+                variant="glass"
+                onClick={() => void openLocation(primaryDir, gameDir ? "游戏目录" : "当前 Mod 目录")}
+                disabled={!primaryDir}
+                title={primaryDir ? `在资源管理器中打开 ${primaryDir}` : "尚未设置游戏目录"}
+              >
+                <Icon name="external" size={14} />
+                打开位置
+              </GlassButton>
+              <GlassButton variant="primary" onClick={chooseDir}>
+                <Icon name="folder" size={14} />
+                选择游戏目录
+              </GlassButton>
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2">
-            <GlassButton
-              variant="glass"
-              onClick={() => void openLocation(config.addonDir, "游戏目录")}
-              disabled={!config.addonDir}
-              title={config.addonDir ? `在资源管理器中打开 ${config.addonDir}` : "尚未设置游戏目录"}
-            >
-              <Icon name="external" size={14} />
-              打开位置
-            </GlassButton>
-            <GlassButton variant="primary" onClick={chooseDir}>
-              <Icon name="folder" size={14} />
-              选择目录
-            </GlassButton>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] font-semibold tracking-[0.06em] text-dim uppercase">
+                Mod 目录
+              </span>
+              <span className="text-[10.5px] text-faint">
+                {gameDir ? "相对游戏根目录" : "根据当前目录自动定位"}
+              </span>
+            </div>
+            <div className="overflow-hidden rounded-[10px] border border-line bg-[var(--inset)]">
+              {modDirs.length > 0 ? (
+                modDirs.map((dir, index) => {
+                  const meta = GAME_MOD_DIR_META[dir.key];
+                  return (
+                    <div
+                      key={dir.key}
+                      className={
+                        "flex min-w-0 items-center gap-2.5 px-3 py-2.5 " +
+                        (index > 0 ? "border-t border-line" : "")
+                      }
+                    >
+                      <span
+                        aria-hidden
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ background: meta.dot }}
+                      />
+                      <span className="w-[52px] shrink-0 text-[11px] font-medium text-dim">
+                        {meta.label}
+                      </span>
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink"
+                        title={dir.path}
+                      >
+                        {relativeToGameRoot(dir.path, gameDir)}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-faint">{meta.hint}</span>
+                      <button
+                        type="button"
+                        className="grid h-6 w-6 shrink-0 place-items-center rounded-[var(--radius-sm)] text-faint transition-colors hover:bg-[var(--card-bg-soft)] hover:text-ink focus-visible:shadow-[var(--glow)] focus-visible:outline-none"
+                        onClick={() => void openLocation(dir.path, `${meta.label}目录`)}
+                        title={`打开 ${dir.path}`}
+                        aria-label={`打开${meta.label}目录`}
+                      >
+                        <Icon name="external" size={12} />
+                      </button>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="px-3 py-3 text-[11.5px] text-faint">
+                  选择游戏根目录后自动生成 Mod 目录
+                </div>
+              )}
+            </div>
           </div>
 
           <p className="note">
-            目录仅保存在本地。扫描范围包含 addons 根目录、workshop 子目录与 disabled 子目录；
-            创意工坊目录下的 Mod 只读，需要先转移到根目录才能启停。
+            {!gameDir && config.addonDir
+              ? "当前沿用旧版 addons 目录。重新选择游戏根目录后，工具会固定读取 "
+              : "游戏目录仅保存在本地。工具固定读取 "}
+            <code className="mx-1 rounded-[5px] border border-line bg-[var(--inset)] px-1.5 py-0.5 font-mono text-[11px] text-ink">
+              ...\left4dead2\addons
+            </code>
+            并扫描其根目录、disabled 子目录与 workshop 子目录；创意工坊目录下的 Mod 只读，需要先转移到根目录才能启停。
           </p>
         </Panel>
+
+        {historyOpen && (
+          <GameDirHistoryDialog
+            entries={gameDirHistory}
+            currentPath={gameDir}
+            busyPath={historyBusyPath}
+            busyAction={historyBusyAction}
+            onClose={() => setHistoryOpen(false)}
+            onUse={(path) => void useHistoryDir(path)}
+            onDelete={(path) => void deleteHistoryDir(path)}
+            onOpen={(path) => void openLocation(path, "游戏目录")}
+          />
+        )}
 
         {/* 数据目录：SQLite、快照、回收站、日志统一存放，可切到其他盘 */}
         <Panel padded className="gap-4 p-6">

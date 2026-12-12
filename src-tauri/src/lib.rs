@@ -2,7 +2,7 @@
 // 后端使用随包 native 可执行文件（启动约 0.5s），不携带 jar 与 JRE。
 use std::io::Write;
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Manager, RunEvent};
 
 mod clipboard;
+mod script_file;
 mod updater;
 
 const BACKEND_ADDRESS: &str = "127.0.0.1:8091";
@@ -84,6 +85,100 @@ fn open_folder(path: String) -> Result<(), String> {
     }
     tauri_plugin_opener::open_path(&dir, None::<&str>)
         .map_err(|error| format!("打开文件夹失败：{error}"))
+}
+
+/// 通过系统 cmd.exe 执行批处理启动脚本。
+///
+/// <p>用 `call` 而不是直接把 .bat 交给 cmd：`call` 对含空格、`&`、`%` 等字符的脚本路径
+/// 仍能正确解析；工作目录由调用方固定为游戏根目录。
+/// 保留批处理自己的控制台窗口，脚本里的 echo / pause / 报错信息仍然可见；
+/// 不需要输出时可在脚本里使用 `@echo off`。
+#[cfg(windows)]
+fn spawn_batch(script: &Path, cwd: &Path) -> Result<Child, String> {
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let system_cmd = system_root.join("System32").join("cmd.exe");
+    let cmd = if system_cmd.is_file() {
+        system_cmd
+    } else {
+        PathBuf::from("cmd.exe")
+    };
+
+    Command::new(cmd)
+        .args(["/D", "/C", "call"])
+        .arg(script)
+        .current_dir(cwd)
+        .spawn()
+        .map_err(|error| format!("启动批处理失败：{error}"))
+}
+
+/// 启动当前游戏目录中选定的启动程序（默认 left4dead2.exe，也允许自定义 .exe / .bat）。
+///
+/// <p>只接受绝对路径、.exe / .bat 扩展名，并要求文件位于传入的游戏根目录内：
+/// 自定义启动器由后端保存，但桌面端仍做一次目录归属校验，避免前端传入任意程序。
+/// 工作目录固定在游戏根目录：L4D2 启动时会按相对路径读取 left4dead2 资源目录，
+/// 若沿用工具自身的工作目录或 exe 所在子目录会找不到游戏文件。
+#[tauri::command]
+fn launch_game(path: String, game_dir: String) -> Result<String, String> {
+    let target = PathBuf::from(path.trim());
+    let game_root = PathBuf::from(game_dir.trim());
+    if !target.is_absolute() || !game_root.is_absolute() {
+        return Err("启动程序与游戏目录都必须是绝对路径".to_string());
+    }
+    let extension = target
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let batch = extension == "bat";
+    if extension != "exe" && !batch {
+        return Err(format!(
+            "只允许启动 .exe 或 .bat 程序，当前为：{}",
+            target.display()
+        ));
+    }
+    if !target.is_file() {
+        return Err(format!("未找到启动程序：{}", target.display()));
+    }
+    if !game_root.is_dir() {
+        return Err(format!("游戏目录不存在：{}", game_root.display()));
+    }
+    let canonical_target = target
+        .canonicalize()
+        .map_err(|error| format!("无法解析启动程序路径：{error}"))?;
+    let canonical_root = game_root
+        .canonicalize()
+        .map_err(|error| format!("无法解析游戏目录：{error}"))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err("启动程序必须位于当前游戏根目录内".to_string());
+    }
+    launcher_log(&format!(
+        "launch {}: {} (cwd {})",
+        if batch { "batch" } else { "exe" },
+        canonical_target.display(),
+        canonical_root.display()
+    ));
+    let child = if batch {
+        #[cfg(windows)]
+        {
+            spawn_batch(&canonical_target, &canonical_root)?
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("批处理启动仅支持 Windows".to_string());
+        }
+    } else {
+        Command::new(&canonical_target)
+            .current_dir(&canonical_root)
+            .spawn()
+            .map_err(|error| format!("启动游戏失败：{error}"))?
+    };
+    Ok(format!(
+        "{}已启动（PID {}）",
+        if batch { "批处理" } else { "游戏" },
+        child.id()
+    ))
 }
 
 /// 保存由本进程启动的后端子进程，应用退出时负责结束它。
@@ -253,6 +348,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_ui_background,
             open_folder,
+            launch_game,
+            script_file::read_script_file,
+            script_file::write_script_file,
             clipboard::read_clipboard_text,
             clipboard::write_clipboard_text,
             updater::run_installer
