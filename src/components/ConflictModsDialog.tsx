@@ -6,7 +6,6 @@ import {
   type ConflictVpk,
 } from "../api";
 import { ModDetailDialog } from "./ModDetailDialog";
-import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
 import { Modal, RowAction } from "./ui";
 
@@ -71,11 +70,6 @@ export function ConflictModsDialog({ group, onClose, onNotify, onChanged }: Prop
         subtitle={`共 ${group.vpkFiles.length} 个 Mod · ${group.fileCount} 个冲突文件`}
         size="md"
         onClose={onClose}
-        footer={
-          <GlassButton size="sm" variant="ghost" onClick={onClose}>
-            关闭
-          </GlassButton>
-        }
       >
         <div className="flex max-h-[60vh] flex-col gap-1 overflow-y-auto">
           {group.vpkFiles.map((vpk, index) => {

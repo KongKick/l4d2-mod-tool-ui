@@ -76,11 +76,6 @@ export function GameDirHistoryDialog({
       }
       onClose={onClose}
       size="lg"
-      footer={
-        <GlassButton variant="glass" onClick={onClose}>
-          关闭
-        </GlassButton>
-      }
     >
       {sorted.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-10 text-center">

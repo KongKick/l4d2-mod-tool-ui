@@ -2,15 +2,22 @@
 import { flushSync } from "react-dom";
 import {
   DOWNLOAD_STREAM_URL,
+  addWatchLater,
+  clearWatchLater,
+  deleteMod,
   downloadWorkshopItems,
   getDownloadTasks,
   getWorkshopDetail,
   listMods,
+  listWatchLater,
   listWorkshop,
   parseWorkshop,
+  removeWatchLater,
   translateWorkshopText,
   type DownloadTask,
   type DownloadTaskStatus,
+  type WatchLaterDraft,
+  type WatchLaterItem,
   type WorkshopDetailView,
   type WorkshopDataSource,
   type WorkshopGroup,
@@ -19,10 +26,14 @@ import {
   type WorkshopTranslateResult,
   workshopImageUrl,
 } from "../api";
-import { Icon, type IconName } from "./Icon";
+import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
-import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
+import { EmptyState, ConfirmDialog, Panel, PanelHeader, Segmented } from "./ui";
+import { WatchLaterDialog } from "./WatchLaterDialog";
 import { cx } from "../lib/cx";
+import { DOWNLOAD_UI, type DownloadUiState } from "../lib/downloadUi";
+import { prefersReducedMotion } from "../lib/motion";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
 import { flyToDownloads } from "../lib/downloadFlight";
 
 /** 没有点击坐标时的兜底起点：内容区中上方，避免动效完全丢失 */
@@ -52,10 +63,6 @@ function supportsSharedViewTransition(): boolean {
   return typeof (document as DocumentWithViewTransition).startViewTransition === "function";
 }
 
-function prefersReducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 interface Props {
   onNotify: (msg: string) => void;
   onDownloaded?: () => void;
@@ -69,6 +76,8 @@ interface Props {
   dataSource?: WorkshopDataSource;
   /** 是否在打开详情后自动翻译标题与描述；来自设置页 */
   translateEnabled?: boolean;
+  /** 页面是否可见：页面常驻缓存，切回时需要重新扫描磁盘的已下载状态 */
+  active?: boolean;
 }
 
 const SORTS = [
@@ -181,19 +190,6 @@ function upsertTask(list: DownloadTask[], task: DownloadTask): DownloadTask[] {
   return next;
 }
 
-/** 下载按钮的动画状态 */
-type DownloadUiState = "idle" | "queued" | "pending" | "downloading" | "completed" | "failed";
-
-/** 状态 → 按钮文案与图标，集中在一处便于调整 */
-const DOWNLOAD_UI: Record<DownloadUiState, { label: (progress: number) => string; icon: IconName }> = {
-  idle: { label: () => "下载", icon: "download" },
-  queued: { label: () => "正在加入…", icon: "refresh" },
-  pending: { label: () => "排队中", icon: "clock" },
-  downloading: { label: (p) => `下载中 ${p}%`, icon: "refresh" },
-  completed: { label: () => "已下载", icon: "check" },
-  failed: { label: () => "重试下载", icon: "refresh" },
-};
-
 /**
  * 带下载动画的按钮。
  *
@@ -264,6 +260,7 @@ export function WorkshopPanel({
   onFocusHandled,
   dataSource = "laoyutang",
   translateEnabled = true,
+  active = true,
 }: Props) {
   const [mode, setMode] = useState<"browse" | "link">("browse");
 
@@ -294,6 +291,18 @@ export function WorkshopPanel({
   const [sharedTransitionActive, setSharedTransitionActive] = useState(false);
   /** 从列表卡片进入时，以卡片中心作为详情放大的原点，让两层有空间关联 */
   const [detailOrigin, setDetailOrigin] = useState<{ x: number; y: number } | null>(null);
+
+  // 稍后再看：卡片角标、详情页按钮与弹窗共用同一份后端快照列表
+  const [watchLater, setWatchLater] = useState<WatchLaterItem[]>([]);
+  const [watchLaterLoading, setWatchLaterLoading] = useState(true);
+  const [watchLaterOpen, setWatchLaterOpen] = useState(false);
+  /** 正在加入/移出的工坊 ID：按 ID 禁用按钮，避免并发重复提交 */
+  const [watchLaterBusyIds, setWatchLaterBusyIds] = useState<string[]>([]);
+  const [watchLaterClearing, setWatchLaterClearing] = useState(false);
+  const watchLaterIds = useMemo(
+    () => new Set(watchLater.map((item) => item.publishedFileId)),
+    [watchLater],
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const detailHeroRef = useRef<HTMLDivElement | null>(null);
   const sharedTransitionBusyRef = useRef(false);
@@ -330,8 +339,20 @@ export function WorkshopPanel({
    */
   const [flashIds, setFlashIds] = useState<string[]>([]);
   const flashTimersRef = useRef<Record<string, number>>({});
+  /** 详情页「卸载」确认弹窗：记录标题与要删除的磁盘文件名 */
+  const [uninstallTarget, setUninstallTarget] = useState<{
+    title: string;
+    fileNames: string[];
+  } | null>(null);
+  /** 卸载请求进行中：确认框按钮显示处理中，避免重复提交 */
+  const [uninstallBusy, setUninstallBusy] = useState(false);
+  /** 列表卡片上正在拉详情准备下载的工坊 ID：按钮临时显示「准备中」 */
+  const [cardBusyIds, setCardBusyIds] = useState<string[]>([]);
   const onDownloadedRef = useRef(onDownloaded);
   onDownloadedRef.current = onDownloaded;
+  /** 稍后再看请求是回调驱动的：用 ref 持有 onNotify，避免父组件换回调时把 refresh 重新创建一遍 */
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
   const onFocusHandledRef = useRef(onFocusHandled);
   onFocusHandledRef.current = onFocusHandled;
   const lastFocusRef = useRef<string | null>(null);
@@ -364,6 +385,113 @@ export function WorkshopPanel({
     }
   }, []);
 
+  /**
+   * 读取稍后再看快照。
+   *
+   * @param silent 静默刷新：切回页面或打开弹窗时用，不显示骨架也不弹错误提示
+   */
+  const refreshWatchLater = useCallback(async (silent = false) => {
+    if (!silent) setWatchLaterLoading(true);
+    try {
+      const result = await listWatchLater();
+      setWatchLater(result.items);
+    } catch (e) {
+      // 旧版后端没有该接口时不该打断工坊浏览，只在首次加载时提示
+      console.error("读取稍后再看失败:", e);
+      if (!silent) {
+        onNotifyRef.current("读取稍后再看失败：" + (e instanceof Error ? e.message : String(e)));
+      }
+    } finally {
+      if (!silent) setWatchLaterLoading(false);
+    }
+  }, []);
+
+  // 首次挂载与切回工坊页时同步一次：页面常驻缓存，不能只靠挂载
+  useEffect(() => {
+    void refreshWatchLater();
+  }, [refreshWatchLater]);
+  useActiveRefresh(active, () => void refreshWatchLater(true));
+
+  /** 工坊列表项 → 稍后再看快照 */
+  function toWatchLaterDraft(item: WorkshopListItem): WatchLaterDraft {
+    return {
+      publishedFileId: item.publishedFileId,
+      title: item.title,
+      previewUrl: item.previewUrl,
+      creator: item.creator,
+      fileType: item.fileType,
+      views: item.views,
+      subscriptions: item.subscriptions,
+      favorited: item.favorited,
+    };
+  }
+
+  /** 稍后再看快照 → 工坊列表项：打开详情时用于补浏览/订阅/收藏统计 */
+  function toWorkshopListItem(item: WatchLaterItem): WorkshopListItem {
+    return {
+      publishedFileId: item.publishedFileId,
+      title: item.title,
+      previewUrl: item.previewUrl,
+      creator: item.creator,
+      fileType: item.fileType,
+      views: item.views,
+      subscriptions: item.subscriptions,
+      favorited: item.favorited,
+      tags: [],
+    };
+  }
+
+  /** 去掉服务端维护的 addedAt，作为新增请求体复用 */
+  function toWatchLaterDraftFromItem(item: WatchLaterItem): WatchLaterDraft {
+    const { addedAt: _addedAt, ...rest } = item;
+    return rest;
+  }
+
+  /**
+   * 加入 / 移出稍后再看：卡片角标、详情按钮与弹窗共用。
+   *
+   * <p>先等接口成功再改本地列表，失败时列表保持原状，不会出现「界面加了但库里没有」的假状态；
+   * 按 ID 记录进行中，避免同一物品被连点两次。
+   */
+  async function toggleWatchLater(draft: WatchLaterDraft) {
+    const id = draft.publishedFileId;
+    if (!id || watchLaterBusyIds.includes(id)) return;
+    setWatchLaterBusyIds((prev) => [...prev, id]);
+    try {
+      if (watchLaterIds.has(id)) {
+        await removeWatchLater(id);
+        setWatchLater((prev) => prev.filter((item) => item.publishedFileId !== id));
+        onNotifyRef.current("已移出稍后再看");
+      } else {
+        const saved = await addWatchLater(draft);
+        setWatchLater((prev) => [
+          saved,
+          ...prev.filter((item) => item.publishedFileId !== saved.publishedFileId),
+        ]);
+        onNotifyRef.current("已加入稍后再看，可在工坊工具栏查看");
+      }
+    } catch (e) {
+      onNotifyRef.current("稍后再看操作失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setWatchLaterBusyIds((prev) => prev.filter((item) => item !== id));
+    }
+  }
+
+  /** 清空稍后再看：只清记录，不动已下载的 VPK */
+  async function clearAllWatchLater() {
+    if (watchLaterClearing) return;
+    setWatchLaterClearing(true);
+    try {
+      const removed = await clearWatchLater();
+      setWatchLater([]);
+      onNotifyRef.current(removed > 0 ? `已清空 ${removed} 个稍后再看` : "稍后再看已经是空的");
+    } catch (e) {
+      onNotifyRef.current("清空稍后再看失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setWatchLaterClearing(false);
+    }
+  }
+
   const applyTask = useCallback(
     (task: DownloadTask) => {
       const previous = taskStatusRef.current[task.id];
@@ -392,6 +520,9 @@ export function WorkshopPanel({
   useEffect(() => {
     void refreshDiskWorkshopIds();
   }, [refreshDiskWorkshopIds]);
+
+  // 页面是常驻缓存的：从其他页面切回时补一次磁盘扫描，刷新「已下载」标记
+  useActiveRefresh(active, () => void refreshDiskWorkshopIds());
 
   // 卸载时清掉完成闪动的定时器，避免对已卸载组件 setState
   useEffect(
@@ -876,6 +1007,24 @@ export function WorkshopPanel({
   }, [queuedIds, taskBySource]);
 
   /**
+   * 列表卡片上的快捷下载：列表项只有展示字段，没有真实下载直链，
+   * 所以先按 ID 取一次详情拿到 fileUrl，再复用详情页同一套下单流程。
+   * 合集会拿到展开后的全部子项，与详情页主按钮的行为一致。
+   */
+  async function downloadFromCard(item: WorkshopListItem, origin: DOMRect) {
+    if (cardBusyIds.includes(item.publishedFileId)) return;
+    setCardBusyIds((prev) => [...prev, item.publishedFileId]);
+    try {
+      const view = await getWorkshopDetail(item.publishedFileId);
+      await startDownload(view.items, origin);
+    } catch (e) {
+      onNotify("读取工坊详情失败：" + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setCardBusyIds((prev) => prev.filter((id) => id !== item.publishedFileId));
+    }
+  }
+
+  /**
    * 按钮上的下载状态，按优先级判断：
    * 下载中 > 排队中 > 磁盘已存在/任务已完成 > 失败。
    *
@@ -1056,7 +1205,7 @@ export function WorkshopPanel({
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(p|div|h[1-6]|li)>/gi, "\n")
       .replace(/<[^>]+>/g, "")
-      .replace(/\[\/?(h[1-6]|b|i|u|url|list|quote|img|video|previewyoutube)[^\]]*\]/gi, "")
+      .replace(/\[\/?(h[1-6]|b|i|u|hr|url|list|quote|img|video|previewyoutube|table|tr|td|th|color|size|center|spoiler)[^\]]*\]/gi, "")
       .replace(/\[\*\]/gi, "· ")
       .replace(/&nbsp;/g, " ")
       .replace(/&amp;/g, "&")
@@ -1065,6 +1214,43 @@ export function WorkshopPanel({
       .replace(/&quot;/g, '"')
       .replace(/\n{3,}/g, "\n\n")
       .trim();
+  }
+
+  /**
+   * 卸载已下载的工坊 Mod：逐个移入回收站，再刷新磁盘扫描与 Mod 库。
+   *
+   * <p>删除走与 Mod 库一致的 deleteMod 接口（移入回收站而非彻底删除），
+   * 完成后重新扫描 addons，让详情页按钮立刻退回「下载」。
+   */
+  async function confirmUninstall() {
+    if (!uninstallTarget) return;
+    setUninstallBusy(true);
+    const { title, fileNames } = uninstallTarget;
+    const errors: string[] = [];
+    let removed = 0;
+    for (const fileName of fileNames) {
+      try {
+        await deleteMod(fileName);
+        removed += 1;
+      } catch (e) {
+        console.error("卸载失败:", fileName, e);
+        errors.push(fileName);
+      }
+    }
+    setUninstallBusy(false);
+    if (removed > 0 && errors.length === 0) {
+      onNotify(`已卸载「${title}」，${removed} 个文件移入回收站`);
+      setUninstallTarget(null);
+      await refreshDiskWorkshopIds();
+      onDownloadedRef.current?.();
+    } else if (removed > 0) {
+      onNotify(`已卸载 ${removed} 个文件，${errors.length} 个失败：${errors.join("、")}`);
+      setUninstallTarget(null);
+      await refreshDiskWorkshopIds();
+      onDownloadedRef.current?.();
+    } else {
+      onNotify(`卸载失败：${errors.join("、")}`);
+    }
   }
 
   /**
@@ -1095,6 +1281,39 @@ export function WorkshopPanel({
           meta={detailId ? <span>#{detailId}</span> : undefined}
           actions={
             <>
+              {detailId && (() => {
+                const inWatchLater = watchLaterIds.has(detailId);
+                const saving = watchLaterBusyIds.includes(detailId);
+                // 从列表进来时用列表快照（带浏览/订阅/收藏）；Mod 列表跳转进来时只有详情，就用详情字段
+                const draft: WatchLaterDraft = detailSource
+                  ? toWatchLaterDraft(detailSource)
+                  : {
+                      publishedFileId: detailId,
+                      title: originalTitle,
+                      previewUrl: detailPreview,
+                      creator: detail?.main.creator ?? "",
+                      fileType: detail?.main.fileType ?? 0,
+                      views: 0,
+                      subscriptions: 0,
+                      favorited: 0,
+                    };
+                return (
+                  <GlassButton
+                    size="sm"
+                    disabled={saving || (!detail && !detailSource)}
+                    className={inWatchLater ? "btn-on" : undefined}
+                    title={inWatchLater ? "点击移出稍后再看" : "记下来，稍后回到工坊继续"}
+                    onClick={() => void toggleWatchLater(draft)}
+                  >
+                    <Icon
+                      name={saving ? "refresh" : inWatchLater ? "check" : "clock"}
+                      size={13}
+                      className={saving ? "animate-spin" : undefined}
+                    />
+                    {inWatchLater ? "已在稍后再看" : "稍后再看"}
+                  </GlassButton>
+                );
+              })()}
               {detailId && (
                 <a
                   className="btn btn-glass btn-sm"
@@ -1252,14 +1471,38 @@ export function WorkshopPanel({
                       active.length === 0
                         ? 0
                         : Math.round(active.reduce((sum, s) => sum + s.progress, 0) / active.length);
+                    // 卸载目标：只删磁盘上真实存在的 <工坊ID>.vpk，避免删错或报文件不存在
+                    const uninstallFiles = detail.items
+                      .filter((item) => item.downloadable && item.fileUrl && diskWorkshopIds.has(item.publishedFileId))
+                      .map((item) => `${item.publishedFileId}.vpk`);
                     return (
-                      <DownloadAction
-                        block
-                        state={groupState}
-                        progress={avg}
-                        flash={detail.items.some((item) => flashIds.includes(item.publishedFileId))}
-                        onClick={(origin) => startDownload(detail.items, origin)}
-                      />
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <DownloadAction
+                            block
+                            state={groupState}
+                            progress={avg}
+                            flash={detail.items.some((item) => flashIds.includes(item.publishedFileId))}
+                            onClick={(origin) => startDownload(detail.items, origin)}
+                          />
+                        </div>
+                        {groupState === "completed" && uninstallFiles.length > 0 && (
+                          <GlassButton
+                            variant="danger"
+                            className="shrink-0"
+                            title="从 Mod 库删除该工坊 Mod（移入回收站，可在回收站恢复）"
+                            onClick={() =>
+                              setUninstallTarget({
+                                title,
+                                fileNames: uninstallFiles,
+                              })
+                            }
+                          >
+                            <Icon name="trash" size={13} />
+                            卸载
+                          </GlassButton>
+                        )}
+                      </div>
                     );
                   })() : (
                     <div className="rounded-[10px] border border-line bg-[var(--card-bg-soft)] px-3 py-2 text-center text-[11.5px] text-faint">
@@ -1460,46 +1703,158 @@ export function WorkshopPanel({
                 <GlassButton size="sm" onClick={resetBrowse}>
                   重置
                 </GlassButton>
+                <GlassButton
+                  size="sm"
+                  title="查看稍后再看的工坊物品"
+                  onClick={() => {
+                    setWatchLaterOpen(true);
+                    // 打开时静默同步一次，别把已经在别处移出的条目继续显示
+                    void refreshWatchLater(true);
+                  }}
+                >
+                  <Icon name="clock" size={13} />
+                  稍后再看
+                  {watchLater.length > 0 && (
+                    <span className="ml-0.5 rounded-[5px] bg-[color-mix(in_srgb,var(--accent)_18%,transparent)] px-1 py-px font-mono text-[10px] leading-none text-[var(--accent)]">
+                      {watchLater.length}
+                    </span>
+                  )}
+                </GlassButton>
               </div>
 
               <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto pr-0.5" onScroll={handleGridScroll}>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(158px,1fr))] gap-2.5">
-                  {items.map((item) => (
-                    <button
-                      key={item.publishedFileId}
-                      data-workshop-id={item.publishedFileId}
-                      className="group overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] text-left transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] hover:bg-[var(--card-bg)]"
-                      onClick={(event) => openDetail(item, event)}
-                    >
+                  {items.map((item) => {
+                    const state = downloadStateOf(item.publishedFileId);
+                    const busy = cardBusyIds.includes(item.publishedFileId);
+                    const downloaded = state.state === "completed" && diskWorkshopIds.has(item.publishedFileId);
+                    return (
                       <div
-                        data-workshop-cover
-                        className="relative aspect-[16/10] overflow-hidden bg-[var(--inset)]"
+                        key={item.publishedFileId}
+                        data-workshop-id={item.publishedFileId}
+                        role="button"
+                        tabIndex={0}
+                        className="group cursor-pointer overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] text-left transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] hover:bg-[var(--card-bg)] focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent)_45%,transparent)] focus-visible:outline-none"
+                        onClick={(event) => openDetail(item, event)}
+                        onKeyDown={(event) => {
+                          // 焦点在卡片内的下载/卸载按钮时，按键归按钮自己处理，不打开详情
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            openDetail(item);
+                          }
+                        }}
                       >
-                        {item.previewUrl ? (
-                          <img
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                            src={workshopImageUrl(item.previewUrl)}
-                            alt=""
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="grid h-full place-items-center text-[10.5px] text-faint">无预览</div>
-                        )}
-                        {item.fileType === 2 && (
-                          <span className="absolute top-1.5 left-1.5 badge badge-violet bg-[var(--card-bg)]">合集</span>
-                        )}
-                      </div>
-                      <div className="px-2.5 py-2">
-                        <p className="line-clamp-2 text-[11.5px] leading-snug font-medium text-ink" title={item.title}>
-                          {item.title}
-                        </p>
-                        <div className="mt-1.5 flex items-center gap-2.5 text-[10.5px] text-faint">
-                          <span>浏览 {formatNumber(item.views)}</span>
-                          <span>收藏 {formatNumber(item.favorited)}</span>
+                        <div
+                          data-workshop-cover
+                          className="relative aspect-[16/10] overflow-hidden bg-[var(--inset)]"
+                        >
+                          {item.previewUrl ? (
+                            <img
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                              src={workshopImageUrl(item.previewUrl)}
+                              alt=""
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="grid h-full place-items-center text-[10.5px] text-faint">无预览</div>
+                          )}
+                          {item.fileType === 2 && (
+                            <span className="absolute top-1.5 left-1.5 badge badge-violet bg-[var(--card-bg)]">合集</span>
+                          )}
+                          {/* 卡片角标：鼠标移入才出现，已加入的常亮，方便一眼看出哪些记过了 */}
+                          {(() => {
+                            const inWatchLater = watchLaterIds.has(item.publishedFileId);
+                            const saving = watchLaterBusyIds.includes(item.publishedFileId);
+                            return (
+                              <button
+                                type="button"
+                                className={cx(
+                                  "absolute top-1.5 right-1.5 grid h-[22px] w-[22px] place-items-center rounded-[6px] border backdrop-blur-[6px] transition-[opacity,color,border-color,background-color] duration-150",
+                                  inWatchLater
+                                    ? "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] bg-[color-mix(in_srgb,var(--accent)_22%,var(--card-bg))] text-[var(--accent)] opacity-100"
+                                    : "border-line bg-[color-mix(in_srgb,var(--card-bg)_80%,transparent)] text-dim opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+                                )}
+                                title={inWatchLater ? "已在稍后再看，点击移出" : "加入稍后再看"}
+                                aria-label={inWatchLater ? "移出稍后再看" : "加入稍后再看"}
+                                aria-pressed={inWatchLater}
+                                disabled={saving}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void toggleWatchLater(toWatchLaterDraft(item));
+                                }}
+                              >
+                                <Icon
+                                  name={saving ? "refresh" : "clock"}
+                                  size={11}
+                                  className={saving ? "animate-spin" : undefined}
+                                />
+                              </button>
+                            );
+                          })()}
+                        </div>
+                        <div className="px-2.5 py-2">
+                          <p className="line-clamp-2 text-[11.5px] leading-snug font-medium text-ink" title={item.title}>
+                            {item.title}
+                          </p>
+                          <div className="mt-1.5 flex items-center justify-between gap-1.5">
+                            <div className="flex min-w-0 items-center gap-2 text-[10.5px] text-faint">
+                              <span className="truncate">浏览 {formatNumber(item.views)}</span>
+                              <span className="shrink-0">收藏 {formatNumber(item.favorited)}</span>
+                            </div>
+                            {/* 快捷操作：按钮统一拦掉冒泡，避免顺带打开详情页 */}
+                            <div className="shrink-0" onClick={(event) => event.stopPropagation()}>
+                              {busy ? (
+                                <GlassButton size="xs" variant="glass" className="workshop-card-action" disabled title="正在读取工坊详情">
+                                  <Icon name="refresh" size={10} className="animate-spin" />
+                                  准备中
+                                </GlassButton>
+                              ) : downloaded ? (
+                                <GlassButton
+                                  size="xs"
+                                  variant="danger"
+                                  className="workshop-card-action"
+                                  title="从 Mod 库删除该工坊 Mod（移入回收站，可在回收站恢复）"
+                                  onClick={() =>
+                                    setUninstallTarget({
+                                      title: item.title,
+                                      fileNames: [`${item.publishedFileId}.vpk`],
+                                    })
+                                  }
+                                >
+                                  <Icon name="trash" size={10} />
+                                  卸载
+                                </GlassButton>
+                              ) : state.state === "downloading" ? (
+                                <GlassButton size="xs" variant="glass" className="workshop-card-action" disabled>
+                                  <Icon name="refresh" size={10} className="animate-spin" />
+                                  {state.progress}%
+                                </GlassButton>
+                              ) : state.state === "pending" || state.state === "queued" ? (
+                                <GlassButton size="xs" variant="glass" className="workshop-card-action" disabled>
+                                  <Icon name="clock" size={10} />
+                                  {state.state === "queued" ? "加入中" : "排队中"}
+                                </GlassButton>
+                              ) : (
+                                <GlassButton
+                                  size="xs"
+                                  variant="primary"
+                                  className="workshop-card-action"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void downloadFromCard(item, event.currentTarget.getBoundingClientRect());
+                                  }}
+                                >
+                                  <Icon name="download" size={10} />
+                                  {state.state === "failed" ? "重试" : "下载"}
+                                </GlassButton>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
                 {loadingList && (
                   <p className="flex items-center justify-center gap-1.5 py-4 text-[11px] text-faint">
@@ -1572,6 +1927,48 @@ export function WorkshopPanel({
         >
           {renderDetailPage()}
         </div>
+      )}
+
+      {uninstallTarget && (
+        <ConfirmDialog
+          title="卸载 Mod"
+          message={
+            <>
+              确定卸载「<span className="text-ink">{uninstallTarget.title}</span>」？对应文件会移入回收站，可在回收站恢复。
+            </>
+          }
+          details={[
+            `将删除：${uninstallTarget.fileNames.join("、")}`,
+            "卸载后游戏下次启动不会再加载该 Mod",
+            "这是创意工坊文件：Steam 仍订阅时可能自动重新下载",
+          ]}
+          confirmText="卸载"
+          icon="trash"
+          busy={uninstallBusy}
+          onCancel={() => setUninstallTarget(null)}
+          onConfirm={() => void confirmUninstall()}
+        />
+      )}
+
+      {watchLaterOpen && (
+        <WatchLaterDialog
+          items={watchLater}
+          loading={watchLaterLoading}
+          busyIds={watchLaterBusyIds}
+          clearing={watchLaterClearing}
+          preparingIds={cardBusyIds}
+          downloadedIds={diskWorkshopIds}
+          downloadStateOf={downloadStateOf}
+          onClose={() => setWatchLaterOpen(false)}
+          onOpenDetail={(item) => {
+            // 先收起弹窗再进详情：详情是本页的页面级图层，弹窗留在上面会挡住内容
+            setWatchLaterOpen(false);
+            void openDetailById(item.publishedFileId, toWorkshopListItem(item));
+          }}
+          onRemove={(item) => void toggleWatchLater(toWatchLaterDraftFromItem(item))}
+          onDownload={(item, origin) => void downloadFromCard(toWorkshopListItem(item), origin)}
+          onClear={() => void clearAllWatchLater()}
+        />
       )}
     </div>
   );

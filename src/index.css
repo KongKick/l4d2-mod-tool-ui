@@ -481,6 +481,18 @@
   border-color: var(--border-strong);
 }
 
+/* 玻璃按钮的「已选中」态：用在稍后再看这类可切换的开关上 */
+.btn-glass.btn-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--card-bg-soft));
+}
+
+.btn-glass.btn-on:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--card-bg));
+}
+
 .btn-ghost {
   color: var(--text-dim);
   background: transparent;
@@ -1279,11 +1291,9 @@ input.checkbox:disabled {
   }
 }
 
-/* 系统开启「减少动态效果」时只保留进度填充，不扫光 */
-@media (prefers-reduced-motion: reduce) {
-  .nav-progress-fill > i::after {
-    animation: none;
-  }
+/* 应用内开启「减少动态效果」时只保留进度填充，不扫光 */
+:root[data-motion="reduced"] .nav-progress-fill > i::after {
+  animation: none;
 }
 
 /* ============================================================
@@ -1959,20 +1969,18 @@ input.checkbox:disabled {
   z-index: 1;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .page-enter,
-  .page-nav-enter,
-  .page-nav-enter-top,
-  .animate-glass-in,
-  .popup-from-trigger,
-  .popup-backdrop {
-    animation: none;
-  }
+:root[data-motion="reduced"] .page-enter,
+:root[data-motion="reduced"] .page-nav-enter,
+:root[data-motion="reduced"] .page-nav-enter-top,
+:root[data-motion="reduced"] .animate-glass-in,
+:root[data-motion="reduced"] .popup-from-trigger,
+:root[data-motion="reduced"] .popup-backdrop {
+  animation: none;
+}
 
-  .subpage-about,
-  .subpage-about::before {
-    transition: none;
-  }
+:root[data-motion="reduced"] .subpage-about,
+:root[data-motion="reduced"] .subpage-about::before {
+  transition: none;
 }
 
 .animate-toast-in {
@@ -2045,36 +2053,52 @@ input.checkbox:disabled {
   animation: workshop-detail-body-in 0.18s ease-out both;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .workshop-list-layer {
-    transition: none;
-  }
+:root[data-motion="reduced"] .workshop-list-layer {
+  transition: none;
+}
 
-  .workshop-detail-layer.is-entering,
-  .workshop-detail-layer.is-leaving,
-  .workshop-detail-body {
-    animation: none;
-  }
+:root[data-motion="reduced"] .workshop-detail-layer.is-entering,
+:root[data-motion="reduced"] .workshop-detail-layer.is-leaving,
+:root[data-motion="reduced"] .workshop-detail-body {
+  animation: none;
 }
 
 /* 工坊列表 -> 详情：封面共享元素，类似手机点开 App 的容器变换 */
+:root {
+  --vt-root-group-duration: 0.32s;
+  --vt-root-old-duration: 0.22s;
+  --vt-root-new-duration: 0.32s;
+  --vt-cover-group-duration: 0.42s;
+  --vt-cover-old-duration: 0.22s;
+  --vt-cover-new-duration: 0.34s;
+}
+
+:root[data-motion="reduced"] {
+  --vt-root-group-duration: 0.01ms;
+  --vt-root-old-duration: 0.01ms;
+  --vt-root-new-duration: 0.01ms;
+  --vt-cover-group-duration: 0.01ms;
+  --vt-cover-old-duration: 0.01ms;
+  --vt-cover-new-duration: 0.01ms;
+}
+
 ::view-transition-group(root) {
-  animation-duration: 0.32s;
+  animation-duration: var(--vt-root-group-duration);
   animation-timing-function: ease;
 }
 
 ::view-transition-old(root) {
-  animation: workshop-root-out 0.22s ease both;
+  animation: workshop-root-out var(--vt-root-old-duration) ease both;
   mix-blend-mode: normal;
 }
 
 ::view-transition-new(root) {
-  animation: workshop-root-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: workshop-root-in var(--vt-root-new-duration) cubic-bezier(0.22, 1, 0.36, 1) both;
   mix-blend-mode: normal;
 }
 
 ::view-transition-group(workshop-shared-cover) {
-  animation-duration: 0.42s;
+  animation-duration: var(--vt-cover-group-duration);
   animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -2083,11 +2107,11 @@ input.checkbox:disabled {
 }
 
 ::view-transition-old(workshop-shared-cover) {
-  animation: workshop-shared-cover-out 0.22s ease both;
+  animation: workshop-shared-cover-out var(--vt-cover-old-duration) ease both;
 }
 
 ::view-transition-new(workshop-shared-cover) {
-  animation: workshop-shared-cover-in 0.34s ease both;
+  animation: workshop-shared-cover-in var(--vt-cover-new-duration) ease both;
 }
 
 @keyframes workshop-root-out {
@@ -2120,17 +2144,6 @@ input.checkbox:disabled {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(root),
-  ::view-transition-old(root),
-  ::view-transition-new(root),
-  ::view-transition-group(workshop-shared-cover),
-  ::view-transition-old(workshop-shared-cover),
-  ::view-transition-new(workshop-shared-cover) {
-    animation-duration: 0.01ms !important;
-  }
-}
-
 /* 图片浏览器：遮罩淡入，面板沿用 animate-glass-in；减少动态效果时直接出现 */
 @keyframes image-viewer-fade-in {
   from {
@@ -2145,10 +2158,14 @@ input.checkbox:disabled {
   animation: image-viewer-fade-in 0.16s ease-out both;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .image-viewer-backdrop {
-    animation: none;
-  }
+:root[data-motion="reduced"] .image-viewer-backdrop {
+  animation: none;
+}
+
+:root[data-motion="reduced"] .image-viewer-zoom-fill,
+:root[data-motion="reduced"] .image-viewer-image,
+:root[data-motion="reduced"] .image-viewer-thumb {
+  transition: none;
 }
 
 /* 不确定态进度条：总数未知时来回滑动，避免看起来"卡住" */
@@ -2222,10 +2239,8 @@ input.checkbox:disabled {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .launch-emblem-orbit {
-    animation: none;
-  }
+:root[data-motion="reduced"] .launch-emblem-orbit {
+  animation: none;
 }
 
 /* ============================================================
@@ -2384,6 +2399,28 @@ input.checkbox:disabled {
 
 .code-editor-pre .token.label {
   color: var(--accent-hi);
+}
+
+/* 工坊卡片行内快捷操作：夹在「浏览/收藏」行右侧，比通用按钮再小一档，避免撑高卡片 */
+.workshop-card-action {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+/* 冲突文件行内「打开」：压在文件路径右侧，保持行高紧凑 */
+.conflict-open-action {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  gap: 3px;
+  white-space: nowrap;
 }
 
 

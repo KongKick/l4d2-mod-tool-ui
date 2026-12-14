@@ -39,3 +39,35 @@ export function fileKind(path: string): FileKind | null {
   if (index < 0) return null;
   return FILE_KIND[path.slice(index + 1).toLowerCase()] ?? null;
 }
+
+/**
+ * 可以在冲突页「打开」预览的文本类扩展名。
+ *
+ * <p>只列出 Valve 资源里确定按纯文本存储的后缀：脚本、配置与 KeyValues
+ * （.txt/.cfg/.nut/.vmt/.res 等）。模型、贴图、音频不在此列，避免给二进制文件
+ * 提供必然失败的入口。
+ */
+const TEXT_EXTENSIONS = new Set([
+  "txt",
+  "cfg",
+  "ini",
+  "nut",
+  "vscript",
+  "vdf",
+  "res",
+  "vmt",
+  "lst",
+  "json",
+  "xml",
+  "md",
+  "yaml",
+  "yml",
+  "lua",
+]);
+
+/** 判断冲突文件是否值得提供文本预览入口 */
+export function isTextPreviewable(path: string): boolean {
+  const index = path.lastIndexOf(".");
+  if (index < 0) return false;
+  return TEXT_EXTENSIONS.has(path.slice(index + 1).toLowerCase());
+}

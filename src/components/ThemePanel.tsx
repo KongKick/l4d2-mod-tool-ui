@@ -110,9 +110,6 @@ export function ThemePanel({ open, onClose }: Props) {
             hidden
             onChange={(e) => handleFile(e.currentTarget.files?.[0])}
           />
-          <GlassButton size="sm" variant="primary" onClick={onClose}>
-            完成
-          </GlassButton>
         </>
       }
     >

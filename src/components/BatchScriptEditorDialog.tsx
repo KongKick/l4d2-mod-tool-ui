@@ -33,7 +33,7 @@ export function BatchScriptEditorDialog({ path, gameDir, onClose, onNotify }: Pr
   return (
     <CodeEditorDialog
       title="编辑批处理脚本"
-      subtitle={`修改会直接写回当前 ${scriptExtension} 文件`}
+      subtitle={`保存即写回 ${scriptExtension} 原文件 · 启动页用最新脚本 · 由系统 cmd 在游戏根目录执行`}
       path={path}
       language="bat"
       load={load}

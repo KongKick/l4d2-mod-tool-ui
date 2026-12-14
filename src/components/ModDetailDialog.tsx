@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { formatSize, getModDetail, type ModChapter, type ModDetail } from "../api";
+import { API_BASE, formatSize, getModDetail, type ModChapter, type ModDetail } from "../api";
 import { cx } from "../lib/cx";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
@@ -94,11 +94,6 @@ export function ModDetailDialog({ fileName, onClose }: Props) {
       subtitle={fileName}
       size="lg"
       onClose={onClose}
-      footer={
-        <GlassButton size="sm" variant="ghost" onClick={onClose}>
-          关闭
-        </GlassButton>
-      }
     >
       {loading && !detail ? (
         <DetailSkeleton />
@@ -127,14 +122,17 @@ export function ModDetailDialog({ fileName, onClose }: Props) {
 function DetailBody({ detail }: { detail: ModDetail }) {
   const hasMapInfo = detail.chapters.length > 0 || Boolean(detail.campaign);
   const workshopUrl = detail.workshopUrl;
+  // 小图直接用 data URL；native 后端无法缩放超大图时 previewImage 为 null，改走流式接口。
+  const previewSrc = detail.previewImage
+    || (detail.previewUrl ? `${API_BASE}${detail.previewUrl}` : "");
   return (
     <div className="flex flex-col gap-4">
       {/* 预览图 + VPK 信息 */}
       <div className="grid grid-cols-[minmax(0,300px)_minmax(0,1fr)] gap-4">
         <div className="overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]">
-          {detail.previewImage ? (
+          {previewSrc ? (
             <img
-              src={detail.previewImage}
+              src={previewSrc}
               alt={`${detail.title || detail.fileName} 预览图`}
               className="h-[196px] w-full object-contain"
             />

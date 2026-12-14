@@ -10,6 +10,8 @@
  * 这些不同关闭路径也能统一处理。
  */
 
+import { prefersReducedMotion } from "./motion";
+
 export interface PopupOrigin {
   left: number;
   top: number;
@@ -163,7 +165,7 @@ function readStored<T>(value: string | undefined): T | null {
 }
 
 function animateExit(card: HTMLElement) {
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (prefersReducedMotion()) return;
   const origin = readStored<PopupOrigin>(card.dataset.popupOrigin);
   const rect = readStored<StoredRect>(card.dataset.popupRect);
   if (!origin || !rect || rect.width < 2 || rect.height < 2) return;

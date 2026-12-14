@@ -18,6 +18,7 @@ import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { FilterSelect } from "./FilterSelect";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
 import { RecycleDetailDialog } from "./RecycleDetailDialog";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import {
@@ -47,6 +48,8 @@ interface Props {
   onNotify: (msg: string) => void;
   /** 恢复完成后通知外层刷新 Mod 列表 */
   onRestored: () => void;
+  /** 页面是否可见：页面常驻缓存，切回时需要重新拉一次回收站列表 */
+  active?: boolean;
 }
 
 /**
@@ -118,7 +121,7 @@ function recycleCardContent(item: RecycleItem): HoverCardContent {
   };
 }
 
-export function RecyclePanel({ onNotify, onRestored }: Props) {
+export function RecyclePanel({ onNotify, onRestored, active = true }: Props) {
   const [items, setItems] = useState<RecycleItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [kindFilter, setKindFilter] = useState<"" | RecycleKind>("");
@@ -178,6 +181,9 @@ export function RecyclePanel({ onNotify, onRestored }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 从其他页面切回回收站时重新拉列表：工坊卸载、Mod 删除都会往回收站新增条目
+  useActiveRefresh(active, () => void load());
 
   // 当前类型范围的全部条目（类型筛选由接口完成）与关键词过滤后的可见条目
   const itemsInScope = useMemo(() => items ?? [], [items]);

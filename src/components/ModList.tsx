@@ -48,6 +48,7 @@ import {
 import { cx } from "../lib/cx";
 import { writeClipboardText } from "../lib/clipboard";
 import { useUiPrefs } from "../lib/uiPrefs";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 
 interface Props {
@@ -55,6 +56,8 @@ interface Props {
   refreshKey: number;
   /** 后端仍在启动：先展示缓存/骨架，不报连接错误，也不允许执行需要后端的操作 */
   booting: boolean;
+  /** 当前页是否可见；Mod 库常驻挂载，浮层需要跟随页面显隐 */
+  active: boolean;
   onNotify: (msg: string) => void;
   onImportFiles: () => void;
   /** 跳转到当前软件的工坊页并打开指定工坊 ID */
@@ -135,6 +138,7 @@ export function ModList({
   addonDir,
   refreshKey,
   booting,
+  active,
   onNotify,
   onImportFiles,
   onOpenWorkshop,
@@ -277,6 +281,21 @@ export function ModList({
     [],
   );
 
+  // Mod 库常驻挂载，切页时只切换父级的可见性；portal 到 body 的浮层不会跟着隐藏，
+  // 因此离开页面时必须主动收起，避免批量操作条、行菜单等继续覆盖其他页面。
+  useEffect(() => {
+    if (active) return;
+    setRowMenu(null);
+    setContextMenu(null);
+    setSelectMenu(null);
+    setBatchMenu(null);
+    if (tagPreviewTimer.current) {
+      window.clearTimeout(tagPreviewTimer.current);
+      tagPreviewTimer.current = null;
+    }
+    setTagPreview(null);
+  }, [active]);
+
   const refresh = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
@@ -317,6 +336,11 @@ export function ModList({
   useEffect(() => {
     refresh();
   }, [refresh, refreshKey]);
+
+  // 页面常驻缓存：从其他页面切回时静默刷新一次，反映外部与工坊/回收站造成的增删
+  useActiveRefresh(active, () => {
+    void refresh(true);
+  });
 
   // 二级标签候选：随归属与一级标签联动
   const secondaryOptions = useMemo(() => {
@@ -1694,8 +1718,10 @@ export function ModList({
         </div>
       </Panel>
 
-      {/* 批量操作条：portal 到 body + fixed 定位，父级 Panel 的 backdrop-filter 不会挡住这里的模糊 */}
-      {barPos &&
+      {/* 批量操作条：portal 到 body + fixed 定位，父级 Panel 的 backdrop-filter 不会挡住这里的模糊；
+          只在 Mod 库页可见时渲染，避免切页后浮层继续覆盖其他页面 */}
+      {active &&
+        barPos &&
         createPortal(
           <div
             className="pointer-events-none fixed z-30 flex justify-center"

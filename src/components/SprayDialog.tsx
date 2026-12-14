@@ -110,10 +110,6 @@ export function SprayDialog({ onClose, onNotify }: Props) {
       bodyClassName="grid gap-4 md:grid-cols-[240px_minmax(0,1fr)]"
       footer={
         <>
-          <GlassButton size="sm" variant="ghost" onClick={onClose}>
-            关闭
-          </GlassButton>
-          <div className="flex-1" />
           <GlassButton size="sm" onClick={doExport} disabled={!preview || busy !== ""}>
             {busy === "export" ? "导出中…" : "导出 VTF / VMT"}
           </GlassButton>

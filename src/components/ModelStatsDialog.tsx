@@ -64,15 +64,10 @@ export function ModelStatsDialog({ result, onClose, onRescan, scanning }: Props)
       size="xl"
       onClose={onClose}
       footer={
-        <>
-          <GlassButton size="sm" variant="ghost" onClick={onClose}>
-            关闭
-          </GlassButton>
-          <GlassButton size="sm" onClick={onRescan} disabled={scanning}>
-            <Icon name="refresh" size={13} className={scanning ? "animate-spin" : undefined} />
-            {scanning ? "扫描中…" : "重新扫描"}
-          </GlassButton>
-        </>
+        <GlassButton size="sm" onClick={onRescan} disabled={scanning}>
+          <Icon name="refresh" size={13} className={scanning ? "animate-spin" : undefined} />
+          {scanning ? "扫描中…" : "重新扫描"}
+        </GlassButton>
       }
     >
       {items.length === 0 ? (

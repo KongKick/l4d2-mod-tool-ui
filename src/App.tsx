@@ -24,6 +24,7 @@ import { UpdateDialog } from "./components/UpdateDialog";
 import { TitleBar, ResizeHandles } from "./components/TitleBar";
 import { Icon, type IconName } from "./components/Icon";
 import { useUiPrefs } from "./lib/uiPrefs";
+import { prefersReducedMotion } from "./lib/motion";
 import { useDownloadActivity } from "./lib/useDownloadActivity";
 import { APP_VERSION } from "./lib/appMeta";
 import { syncStartupCheck } from "./lib/updateCheck";
@@ -50,7 +51,7 @@ const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "mods", label: "Mod 库", caption: "浏览、筛选与启停", icon: "grid" },
   { id: "snapshots", label: "快照", caption: "保存与还原配置", icon: "layers" },
   { id: "servers", label: "服务器", caption: "收藏与最近连接", icon: "server" },
-  { id: "workshop", label: "工坊", caption: "浏览与解析内容", icon: "download" },
+  { id: "workshop", label: "工坊", caption: "浏览与解析内容", icon: "storefront" },
   { id: "downloads", label: "下载管理", caption: "统一管理下载任务", icon: "downloads" },
   { id: "conflicts", label: "冲突", caption: "检测重复资源", icon: "alert" },
   { id: "recycle", label: "回收站", caption: "恢复或彻底删除", icon: "trash" },
@@ -76,7 +77,8 @@ const CACHED_VIEWS: View[] = TABS.map((tab) => tab.id).filter(
 const StableModList = memo(ModList, (prev, next) =>
   prev.addonDir === next.addonDir &&
   prev.refreshKey === next.refreshKey &&
-  prev.booting === next.booting,
+  prev.booting === next.booting &&
+  prev.active === next.active,
 );
 
 /**
@@ -98,11 +100,11 @@ const StableLaunchPanel = memo(
  */
 const StableSnapshotPanel = memo(
   SnapshotPanel,
-  (prev, next) => prev.onNotify === next.onNotify,
+  (prev, next) => prev.onNotify === next.onNotify && prev.active === next.active,
 );
 const StableServerPanel = memo(
   ServerPanel,
-  (prev, next) => prev.onNotify === next.onNotify,
+  (prev, next) => prev.onNotify === next.onNotify && prev.active === next.active,
 );
 const StableWorkshopPanel = memo(
   WorkshopPanel,
@@ -110,19 +112,20 @@ const StableWorkshopPanel = memo(
     prev.onNotify === next.onNotify &&
     prev.focusId === next.focusId &&
     prev.dataSource === next.dataSource &&
-    prev.translateEnabled === next.translateEnabled,
+    prev.translateEnabled === next.translateEnabled &&
+    prev.active === next.active,
 );
 const StableDownloadPanel = memo(
   DownloadPanel,
-  (prev, next) => prev.onNotify === next.onNotify,
+  (prev, next) => prev.onNotify === next.onNotify && prev.active === next.active,
 );
 const StableConflictPanel = memo(
   ConflictPanel,
-  (prev, next) => prev.onNotify === next.onNotify,
+  (prev, next) => prev.onNotify === next.onNotify && prev.active === next.active,
 );
 const StableRecyclePanel = memo(
   RecyclePanel,
-  (prev, next) => prev.onNotify === next.onNotify,
+  (prev, next) => prev.onNotify === next.onNotify && prev.active === next.active,
 );
 const StableToolboxPanel = memo(
   ToolboxPanel,
@@ -492,7 +495,7 @@ function App() {
     setAboutCoverInstant(false);
     setView("about");
 
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (prefersReducedMotion()) {
       setAboutSlide(true);
       setAboutPhase("open");
       return;
@@ -518,7 +521,7 @@ function App() {
     setAboutCoverInstant(true);
     setAboutSlide(false);
 
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (prefersReducedMotion()) {
       resetAboutState();
       setView("mods");
       return;
@@ -655,7 +658,7 @@ function App() {
   }
 
   /** 页面主体：普通菜单页按 page 分发到各面板（设置/关于由独立栈渲染） */
-  function renderContent(page: View) {
+  function renderContent(page: View, active: boolean) {
     return (
       <div className="min-h-0 flex-1">
         {page === "launch" ? (
@@ -669,9 +672,10 @@ function App() {
           <StableSnapshotPanel
             onNotify={notify}
             onRestored={() => setRefreshKey((k) => k + 1)}
+            active={active}
           />
         ) : page === "servers" ? (
-          <StableServerPanel onNotify={notify} />
+          <StableServerPanel onNotify={notify} active={active} />
         ) : page === "workshop" ? (
           <StableWorkshopPanel
             onNotify={notify}
@@ -681,18 +685,21 @@ function App() {
             onFocusHandled={() => setWorkshopFocus(null)}
             dataSource={config?.workshopDataSource ?? "laoyutang"}
             translateEnabled={config?.workshopTranslateEnabled ?? true}
+            active={active}
           />
         ) : page === "downloads" ? (
           <StableDownloadPanel
             onNotify={notify}
             onDownloaded={() => setRefreshKey((k) => k + 1)}
+            active={active}
           />
         ) : page === "conflicts" ? (
-          <StableConflictPanel onNotify={notify} />
+          <StableConflictPanel onNotify={notify} active={active} />
         ) : page === "recycle" ? (
           <StableRecyclePanel
             onNotify={notify}
             onRestored={() => setRefreshKey((k) => k + 1)}
+            active={active}
           />
         ) : page === "tools" ? (
           <StableToolboxPanel
@@ -755,7 +762,7 @@ function App() {
         aria-hidden={!active}
       >
         {renderPageHeader(page)}
-        {renderContent(page)}
+        {renderContent(page, active)}
       </div>
     );
   }
@@ -851,6 +858,7 @@ function App() {
             addonDir={config?.addonDir ?? ""}
             refreshKey={refreshKey}
             booting={booting}
+            active={active}
             onNotify={notify}
             onImportFiles={pickAndImport}
             onOpenWorkshop={openWorkshopPage}

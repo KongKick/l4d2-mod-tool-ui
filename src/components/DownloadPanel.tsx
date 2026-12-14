@@ -27,6 +27,7 @@ import { ConfirmDialog, EmptyState, HighlightText, Modal, Panel, PanelHeader, Ro
 import { FilterSelect } from "./FilterSelect";
 import { cx } from "../lib/cx";
 import { useUiPrefs } from "../lib/uiPrefs";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { matchText, type SearchField } from "../lib/textSearch";
 import { writeClipboardText } from "../lib/clipboard";
@@ -38,6 +39,8 @@ interface Props {
   onNotify: (msg: string) => void;
   /** 下载完成时通知外层刷新 Mod 列表 */
   onDownloaded?: () => void;
+  /** 页面是否可见：页面常驻缓存，切回时需要重新拉一次任务列表 */
+  active?: boolean;
 }
 
 const STATUS_LABEL: Record<DownloadTaskStatus, string> = {
@@ -136,7 +139,7 @@ function upsertTask(list: DownloadTask[], task: DownloadTask): DownloadTask[] {
   return next;
 }
 
-export function DownloadPanel({ onNotify, onDownloaded }: Props) {
+export function DownloadPanel({ onNotify, onDownloaded, active = true }: Props) {
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -575,6 +578,13 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
     return list;
   }, [sortMode, sortAsc]);
 
+  // 页面常驻缓存：切回时补拉一次任务列表，避免隐藏期间 SSE 漏事件或连接断开导致列表停在旧数据
+  useActiveRefresh(active, () => {
+    refresh().catch((e) => {
+      onNotify("读取下载任务失败：" + (e instanceof Error ? e.message : String(e)));
+    });
+  });
+
   // 切换排序后按新顺序重新拉取；首次渲染由上面的加载逻辑负责，这里跳过
   const initialSortRef = useRef({ sortMode, sortAsc });
   useEffect(() => {
@@ -979,11 +989,6 @@ export function DownloadPanel({ onNotify, onDownloaded }: Props) {
           title="选择要删除的文件"
           subtitle="找到多个可能匹配的文件，请确认后再删除"
           onClose={() => setChoosing(null)}
-          footer={
-            <GlassButton size="sm" variant="ghost" onClick={() => setChoosing(null)}>
-              取消
-            </GlassButton>
-          }
         >
           <div className="space-y-2">
             {choosing.candidates.map((candidate) => (

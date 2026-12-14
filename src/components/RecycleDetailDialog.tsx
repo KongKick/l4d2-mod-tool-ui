@@ -78,11 +78,6 @@ export function RecycleDetailDialog({ id, onClose }: Props) {
       subtitle={subtitle}
       size="lg"
       onClose={onClose}
-      footer={
-        <GlassButton size="sm" variant="ghost" onClick={onClose}>
-          关闭
-        </GlassButton>
-      }
     >
       {loading && !detail ? (
         <DetailSkeleton />

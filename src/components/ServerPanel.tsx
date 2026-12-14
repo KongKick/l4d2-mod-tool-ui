@@ -22,6 +22,7 @@ import { GlassButton } from "./GlassButton";
 import { FilterSelect } from "./FilterSelect";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { useUiPrefs } from "../lib/uiPrefs";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { cx } from "../lib/cx";
 import { EmptyState, Modal, ModalField, ConfirmDialog, Panel, PanelHeader, RowAction } from "./ui";
@@ -31,6 +32,8 @@ import { useHoverCard, type HoverCardContent } from "./HoverCard";
 
 interface Props {
   onNotify: (msg: string) => void;
+  /** 页面是否可见：页面常驻缓存，切回时需要重新读取收藏与在线状态 */
+  active?: boolean;
 }
 
 /** 服务器收藏列表顺序 */
@@ -88,7 +91,7 @@ function serverCardContent(
   };
 }
 
-export function ServerPanel({ onNotify }: Props) {
+export function ServerPanel({ onNotify, active = true }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   // 列表顺序保存在界面偏好里：切换页面再回来仍沿用上次选择
   const sortMode = prefs.serverSortMode;
@@ -159,6 +162,9 @@ export function ServerPanel({ onNotify }: Props) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // 从其他页面切回服务器页时重新读取配置表并刷新在线状态
+  useActiveRefresh(active, () => void load());
 
   async function refreshStatuses(list: SavedServer[]) {
     for (const server of list) {

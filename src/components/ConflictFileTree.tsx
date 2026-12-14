@@ -9,11 +9,13 @@ import { useMemo, useState } from "react";
 import { Icon } from "./Icon";
 import { cx } from "../lib/cx";
 import { buildPathTree, countFiles, type PathNode } from "../lib/pathTree";
-import { fileKind } from "../lib/vpkFileKind";
+import { fileKind, isTextPreviewable } from "../lib/vpkFileKind";
 
 interface Props {
   /** 该组全部冲突文件路径 */
   files: string[];
+  /** 文本预览入口；不传则不显示「打开」 */
+  onOpenFile?: (file: string) => void;
 }
 
 /**
@@ -21,7 +23,7 @@ interface Props {
  *
  * <p>默认展开前两层，深层目录折叠，避免几百个文件一次性铺满屏幕。
  */
-export function ConflictFileTree({ files }: Props) {
+export function ConflictFileTree({ files, onOpenFile }: Props) {
   const tree = useMemo(() => buildPathTree(files), [files]);
   // 折叠集合：记录「被收起」的目录路径，默认空 = 全部展开
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -49,6 +51,7 @@ export function ConflictFileTree({ files }: Props) {
             depth={0}
             collapsed={collapsed}
             onToggle={toggle}
+            onOpenFile={onOpenFile}
           />
         ))}
       </ul>
@@ -61,11 +64,13 @@ function TreeItem({
   depth,
   collapsed,
   onToggle,
+  onOpenFile,
 }: {
   node: PathNode;
   depth: number;
   collapsed: Set<string>;
   onToggle: (path: string) => void;
+  onOpenFile?: (file: string) => void;
 }) {
   const isDir = node.file === null;
   const open = isDir && !collapsed.has(node.path);
@@ -102,9 +107,22 @@ function TreeItem({
             {/* 文件没有折叠箭头，用占位保持与目录同列对齐 */}
             <span className="w-[10px] shrink-0" />
             {kind && <span className={cx("chip shrink-0 text-[9.5px]", kind.className)}>{kind.label}</span>}
-            <span className="min-w-0 truncate text-dim" title={node.file ?? node.name}>
+            <span className="min-w-0 flex-1 truncate text-dim" title={node.file ?? node.name}>
               {node.name}
             </span>
+            {onOpenFile && isTextPreviewable(node.file ?? node.name) && (
+              <button
+                type="button"
+                className="ml-auto shrink-0 rounded-[6px] border border-line px-1.5 py-0.5 text-[9.5px] leading-[1.3] text-dim transition-colors hover:border-[color-mix(in_srgb,var(--accent)_55%,transparent)] hover:text-ink"
+                title="只读预览该文本文件在各 Mod 中的内容"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenFile(node.file ?? node.name);
+                }}
+              >
+                打开
+              </button>
+            )}
           </>
         )}
       </div>
@@ -117,6 +135,7 @@ function TreeItem({
               depth={depth + 1}
               collapsed={collapsed}
               onToggle={onToggle}
+              onOpenFile={onOpenFile}
             />
           ))}
         </ul>

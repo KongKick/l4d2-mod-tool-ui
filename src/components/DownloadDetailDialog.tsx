@@ -108,11 +108,6 @@ export function DownloadDetailDialog({ taskId, onClose }: Props) {
       subtitle={detail?.task.filename}
       size="lg"
       onClose={onClose}
-      footer={
-        <GlassButton size="sm" variant="ghost" onClick={onClose}>
-          关闭
-        </GlassButton>
-      }
     >
       {loading && !detail ? (
         <DetailSkeleton />

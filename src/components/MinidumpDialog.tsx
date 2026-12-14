@@ -116,16 +116,6 @@ export function MinidumpDialog({ onClose, onNotify }: Props) {
           {busy ? "解析中…" : result ? "更换文件" : "选择文件"}
         </GlassButton>
       }
-      footer={
-        <>
-          <GlassButton size="sm" variant="ghost" onClick={onClose}>
-            关闭
-          </GlassButton>
-          <GlassButton size="sm" variant="glass" onClick={pickAndParse} disabled={busy}>
-            {busy ? "解析中…" : result ? "更换文件" : "选择并解析"}
-          </GlassButton>
-        </>
-      }
     >
       {!result ? (
         <div className="flex flex-col items-center gap-2.5 rounded-[var(--radius)] border border-dashed border-line-strong bg-[var(--card-bg-soft)] px-6 py-12 text-center">

@@ -1,5 +1,4 @@
 import { formatSize, type ModInfo } from "../api";
-import { GlassButton } from "./GlassButton";
 import { Modal } from "./ui";
 
 interface Props {
@@ -24,11 +23,6 @@ export function ParseFailDialog({ mod, onClose }: Props) {
       subtitle={mod.fileName}
       size="sm"
       onClose={onClose}
-      footer={
-        <GlassButton size="sm" variant="primary" onClick={onClose}>
-          知道了
-        </GlassButton>
-      }
     >
       <div className="flex flex-col gap-3">
         <div className="flex gap-3">

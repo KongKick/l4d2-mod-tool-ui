@@ -13,6 +13,7 @@ import type {
   ServerSortMode,
   SnapshotSortMode,
 } from "../api";
+import { setMotionMode, type MotionMode } from "./motion";
 
 /** 软件背景类型：不启用 / 本地图片 / 本地 HTML */
 export type BackgroundKind = "none" | "image" | "html";
@@ -42,6 +43,8 @@ export interface UiPrefs {
   recycleSortAsc: boolean;
   /** 导航栏位置：左侧竖排 / 顶部横排 */
   navPosition: "left" | "top";
+  /** 动画效果：应用内强制开启 / 跟随系统 / 强制关闭 */
+  motionMode: MotionMode;
   /** 是否跟随系统深浅色自动切换主题 */
   followSystem: boolean;
   /** 跟随系统时，浅色模式使用的主题 id */
@@ -109,6 +112,9 @@ const DEFAULT_PREFS: UiPrefs = {
   recycleSortMode: "createdAt",
   recycleSortAsc: false,
   navPosition: "left",
+  // 默认始终开启动画：不同电脑上保持一致的视觉体验；
+  // 对动效敏感的用户可在设置里切到「跟随系统」或「关闭」。
+  motionMode: "on",
   followSystem: true,
   lightTheme: "mist",
   darkTheme: "midnight",
@@ -123,6 +129,13 @@ const DEFAULT_PREFS: UiPrefs = {
   backgroundBlur: BACKGROUND_BLUR_DEFAULT,
   deleteDownloadRecord: false,
 };
+
+/** 把任意输入收敛到合法动画模式；非法值回到默认的始终开启 */
+function readMotionMode(value: unknown): MotionMode {
+  return value === "on" || value === "off" || value === "system"
+    ? value
+    : DEFAULT_PREFS.motionMode;
+}
 
 /** 把任意输入收敛到合法排序模式；非法值回到默认的加载顺序 */
 function readModSortMode(value: unknown): ModSortMode {
@@ -316,6 +329,7 @@ function read(): UiPrefs {
         parsed.navPosition === "top" || parsed.navPosition === "left"
           ? parsed.navPosition
           : DEFAULT_PREFS.navPosition,
+      motionMode: readMotionMode(parsed.motionMode),
       followSystem: followSystem.value,
       lightTheme:
         typeof parsed.lightTheme === "string" && parsed.lightTheme
@@ -360,6 +374,8 @@ function read(): UiPrefs {
 
 // 快照必须是稳定引用，否则 useSyncExternalStore 会认为每帧都在变化
 let current: UiPrefs = read();
+// 在 React 首次渲染前把动画策略写到 <html>，避免先按系统偏好闪一下
+setMotionMode(current.motionMode);
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -374,6 +390,9 @@ function getSnapshot(): UiPrefs {
 /** 更新偏好并广播；写入失败时仍保留本次会话内的效果 */
 function update(patch: Partial<UiPrefs>): void {
   current = { ...current, ...patch };
+  if (patch.motionMode) {
+    setMotionMode(patch.motionMode);
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
   } catch {

@@ -2225,6 +2225,27 @@ export function SettingsCard({
           )}
 
           <ChoiceRow
+            title="动画效果"
+            desc="控制页面切换、弹窗和工坊封面的动效。选择「始终开启」可让不同电脑表现一致；如果不适应动效，可改为跟随系统或关闭。"
+            value={prefs.motionMode}
+            options={[
+              { value: "on", label: "始终开启", hint: "跨设备一致，推荐" },
+              { value: "system", label: "跟随系统", hint: "尊重系统减少动态效果设置" },
+              { value: "off", label: "关闭", hint: "不播放页面与弹窗动效" },
+            ]}
+            onChange={(next) => {
+              setPrefs({ motionMode: next });
+              onNotify(
+                next === "on"
+                  ? "已始终开启动画"
+                  : next === "off"
+                    ? "已关闭动画"
+                    : "已跟随系统动画设置",
+              );
+            }}
+          />
+
+          <ChoiceRow
             title="导航栏位置"
             desc="左侧竖排适合宽屏，顶部横排能为列表腾出更多横向空间。"
             value={prefs.navPosition}

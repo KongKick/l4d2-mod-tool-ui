@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { cx } from "../lib/cx";
+import { prefersReducedMotion } from "../lib/motion";
 import {
   ensurePopupExitObserver,
   getPopupOrigin,
@@ -405,7 +406,7 @@ export function ImageViewer({
       stripRect.left -
       (stripRect.width - thumbRect.width) / 2;
     const max = Math.max(0, strip.scrollWidth - strip.clientWidth);
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = prefersReducedMotion();
 
     strip.scrollTo({
       left: Math.min(Math.max(0, target), max),
@@ -450,7 +451,7 @@ export function ImageViewer({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={countId}
-        className="glass-raised animate-glass-in flex h-[min(88vh,860px)] max-h-full w-[min(1180px,94vw)] max-w-full flex-col overflow-hidden rounded-[var(--radius-lg)] outline-none motion-reduce:animate-none"
+        className="glass-raised animate-glass-in flex h-[min(88vh,860px)] max-h-full w-[min(1180px,94vw)] max-w-full flex-col overflow-hidden rounded-[var(--radius-lg)] outline-none"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-3">
@@ -493,7 +494,7 @@ export function ImageViewer({
             <div className="relative h-[18px] w-20 shrink-0 sm:w-24">
               <div className="pointer-events-none absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-[var(--inset)]">
                 <div
-                  className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-75 motion-reduce:transition-none"
+                  className="image-viewer-zoom-fill h-full rounded-full bg-[var(--accent)] transition-[width] duration-75"
                   style={{ width: `${Math.max(2, zoomTrackPercent)}%` }}
                 />
               </div>
@@ -562,7 +563,7 @@ export function ImageViewer({
                       : undefined
                   }
                   className={cx(
-                    "block shrink-0 rounded-[var(--radius)] object-contain shadow-[var(--shadow-lg)] transition-opacity duration-200 motion-reduce:transition-none",
+                    "image-viewer-image block shrink-0 rounded-[var(--radius)] object-contain shadow-[var(--shadow-lg)] transition-opacity duration-200",
                     sized ? "max-h-none max-w-none" : "max-h-full max-w-full",
                     loaded ? "opacity-100" : "opacity-0",
                   )}
@@ -656,7 +657,7 @@ export function ImageViewer({
                     }}
                     type="button"
                     className={cx(
-                      "relative h-12 w-[72px] shrink-0 overflow-hidden rounded-[var(--radius-sm)] border bg-[var(--inset)] transition-all motion-reduce:transition-none",
+                      "image-viewer-thumb relative h-12 w-[72px] shrink-0 overflow-hidden rounded-[var(--radius-sm)] border bg-[var(--inset)] transition-all",
                       active
                         ? "border-[var(--accent)] opacity-100 shadow-[var(--glow)]"
                         : "border-line opacity-65 hover:border-line-strong hover:opacity-100",

@@ -284,8 +284,11 @@ export interface ModChapter {
 
 /** Mod 详情：列表字段 + 预览图与地图信息 */
 export interface ModDetail extends ModInfo {
-  /** 预览图 data URL；没有可用图片时为 null */
-  previewImage: string | null;  /** 地图战役名（多个用 " / " 分隔）；非地图为 null */
+  /** 预览图 data URL；没有可用图片或原图过大时为 null */
+  previewImage: string | null;
+  /** 预览图流式接口（相对后端）；存在预览图时返回，previewImage 为 null 时前端优先使用 */
+  previewUrl?: string | null;
+  /** 地图战役名（多个用 " / " 分隔）；非地图为 null */
   campaign: string | null;
   /** 地图章节；非地图为空数组 */
   chapters: ModChapter[];
@@ -922,6 +925,30 @@ export function getConflicts(): Promise<ConflictResult> {
   return apiGet<ConflictResult>("/api/v1/conflicts");
 }
 
+/** 单个冲突文件的文本预览：VPK 内条目解码后的内容与编码信息 */
+export interface ConflictTextPreview {
+  vpkName: string;
+  vpkPath: string;
+  /** VPK 内实际条目路径（保留原始大小写） */
+  filePath: string;
+  content: string;
+  encoding: string;
+  sizeBytes: number;
+  lineCount: number;
+}
+
+/**
+ * 读取某个 Mod（VPK）中冲突文件的文本内容。
+ *
+ * <p>路径必须位于 addons 根目录或 workshop 子目录，其他位置后端会直接拒绝。
+ */
+export function getConflictTextPreview(
+  vpkPath: string,
+  filePath: string,
+): Promise<ConflictTextPreview> {
+  return apiPost<ConflictTextPreview>("/api/v1/conflicts/text-preview", { vpkPath, filePath });
+}
+
 // ==================== 创意工坊 ====================
 
 export interface WorkshopItem {
@@ -1017,6 +1044,56 @@ export interface WorkshopTranslateResult {
 /** 按设置页的服务商与语言翻译一段工坊文本；失败时后端返回原文 */
 export function translateWorkshopText(text: string): Promise<WorkshopTranslateResult> {
   return apiPost<WorkshopTranslateResult>("/api/v1/workshop/translate", { text });
+}
+
+// ==================== 创意工坊：稍后再看 ====================
+
+/**
+ * 稍后再看的工坊物品快照。
+ *
+ * <p>加入时把卡片上可见的信息一并存到后端 SQLite，之后即使工坊接口不可用，
+ * 列表也能展示标题、封面与统计；打开详情仍以工坊实时接口为准。
+ */
+export interface WatchLaterItem {
+  publishedFileId: string;
+  title: string;
+  previewUrl: string;
+  creator: string;
+  /** 0=社区物品，2=收藏集 */
+  fileType: number;
+  views: number;
+  subscriptions: number;
+  favorited: number;
+  /** 加入时间（ISO-8601），服务端返回 */
+  addedAt: string;
+}
+
+/** 新增请求：addedAt 由服务端维护，不需要前端传入 */
+export type WatchLaterDraft = Omit<WatchLaterItem, "addedAt">;
+
+export interface WatchLaterListResult {
+  items: WatchLaterItem[];
+  total: number;
+}
+
+/** 读取全部稍后再看条目（按加入时间倒序） */
+export function listWatchLater(): Promise<WatchLaterListResult> {
+  return apiGet<WatchLaterListResult>("/api/v1/workshop/watch-later");
+}
+
+/** 加入稍后再看；已存在时只刷新快照，保留原加入时间 */
+export function addWatchLater(item: WatchLaterDraft): Promise<WatchLaterItem> {
+  return apiPost<WatchLaterItem>("/api/v1/workshop/watch-later", item);
+}
+
+/** 按工坊 ID 移出稍后再看 */
+export function removeWatchLater(publishedFileId: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/workshop/watch-later/delete", { publishedFileId });
+}
+
+/** 清空稍后再看，返回移出的条数 */
+export function clearWatchLater(): Promise<number> {
+  return apiPost<number>("/api/v1/workshop/watch-later/clear", {});
 }
 
 // ==================== 下载管理（公共模块） ====================

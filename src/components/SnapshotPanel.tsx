@@ -28,6 +28,7 @@ import { getPopupOrigin, type PopupOrigin } from "../lib/popupMotion";
 import { useUiPrefs } from "../lib/uiPrefs";
 import { useMarqueeSelect } from "../lib/useMarqueeSelect";
 import { matchText } from "../lib/textSearch";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
 
@@ -35,6 +36,8 @@ interface Props {
   onNotify: (msg: string) => void;
   /** 恢复完成后通知外层刷新 Mod 列表 */
   onRestored: () => void;
+  /** 页面是否可见：页面常驻缓存，切回时需要重新拉一次快照列表 */
+  active?: boolean;
 }
 
 const TYPE_LABEL: Record<SnapshotType, string> = {
@@ -155,7 +158,7 @@ function ProgressBody({ progress, fallback }: { progress: SnapshotProgress | nul
   );
 }
 
-export function SnapshotPanel({ onNotify, onRestored }: Props) {
+export function SnapshotPanel({ onNotify, onRestored, active = true }: Props) {
   const [prefs, setPrefs] = useUiPrefs();
   // 列表顺序保存在界面偏好里：切换页面再回来仍沿用上次选择
   const sortMode = prefs.snapshotSortMode;
@@ -218,6 +221,9 @@ export function SnapshotPanel({ onNotify, onRestored }: Props) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // 从其他页面切回快照页时重新拉列表，避免外部新增/删除的快照看不到
+  useActiveRefresh(active, () => void load());
 
   // 订阅进度事件：EventSource 在 Tauri WebView（Chromium）中可用，与工坊下载共用同一套写法
   useEffect(() => {

@@ -184,6 +184,69 @@ fn launch_game(path: String, game_dir: String) -> Result<String, String> {
 /// 保存由本进程启动的后端子进程，应用退出时负责结束它。
 struct BackendProcess(Mutex<Option<Child>>);
 
+/// 单实例锁：进程存活期间持有锁文件句柄，句柄随进程退出由系统自动释放。
+///
+/// <p>Windows 下以独占方式（不共享读写删除）打开锁文件，第二个实例 open 会失败，据此判定“已有实例在运行”。
+/// 句柄必须一直持有到进程结束，因此存进全局静态变量；故意不读取，只为延长句柄生命周期。
+static INSTANCE_LOCK: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+/// 尝试获取单实例锁；返回 true 表示本进程是第一个实例。
+fn acquire_instance_lock() -> bool {
+    let dir = runtime_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("l4d2-mod-tool.lock");
+
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // share_mode(0)：不与其他进程共享读写与删除，第二个实例 open 会直接失败
+        options.share_mode(0);
+    }
+
+    match options.open(&path) {
+        Ok(mut file) => {
+            let _ = file.set_len(0);
+            let _ = file.write_all(std::process::id().to_string().as_bytes());
+            *INSTANCE_LOCK.lock().unwrap() = Some(file);
+            launcher_log(&format!("instance lock acquired pid={}", std::process::id()));
+            true
+        }
+        Err(error) => {
+            launcher_log(&format!("instance lock busy: {error}"));
+            false
+        }
+    }
+}
+
+/// 第二个实例启动时的处理：把已运行实例的主窗口切到前台。
+///
+/// <p>不能读锁文件拿 PID：锁文件被第一个实例以独占方式打开，本进程读不了。
+/// 改为按窗口标题查找顶层窗口（标题与 `tauri.conf.json` 的 window.title 一致），
+/// 还原并置顶，效果等同于用户点击任务栏。
+#[cfg(windows)]
+fn focus_existing_window_from_lock() {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let title: Vec<u16> = "L4D2 Mod 工具箱\0".encode_utf16().collect();
+    unsafe {
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) else {
+            launcher_log("second instance: existing window not found");
+            return;
+        };
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    launcher_log("second instance: focused existing window");
+}
+
+#[cfg(not(windows))]
+fn focus_existing_window_from_lock() {}
+
 /// 打包版没有控制台，启动诊断统一写到 LOCALAPPDATA 下的 launcher.log。
 fn launcher_log(message: &str) {
     let dir = runtime_dir();
@@ -342,6 +405,14 @@ fn watch_backend(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 单实例：已经有一个进程在运行时，本次启动只负责把它的窗口拉到前台，然后立即退出，
+    // 不再创建第二个窗口、也不会再拉起一份后端。
+    let first_instance = acquire_instance_lock();
+    if !first_instance {
+        focus_existing_window_from_lock();
+        return;
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

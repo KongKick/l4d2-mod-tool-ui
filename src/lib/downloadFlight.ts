@@ -6,6 +6,8 @@
  * 侧栏与顶栏两种布局共用同一份实现。
  */
 
+import { prefersReducedMotion } from "./motion";
+
 /** 导航项定位标记：Sidebar / TopNav 的按钮都带这个属性 */
 const TARGET_SELECTOR = '[data-nav-id="downloads"]';
 
@@ -45,8 +47,8 @@ export function flyToDownloads(origin: DOMRect, count = 1): void {
   if (!target) {
     return;
   }
-  // 用户在系统里关掉动效时只闪落点，不做飞行
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+  // 用户在应用设置里关闭动效时只闪落点，不做飞行
+  if (prefersReducedMotion()) {
     pulse(target);
     return;
   }

@@ -10,6 +10,12 @@ import type { ScriptFileContent } from "../lib/scriptFile";
 
 export interface CodeEditorDialogProps {
   title: string;
+  /**
+   * 标题下方的一行说明。
+   *
+   * <p>弹窗底部不再有操作栏与提示行，文件级说明（保存写回哪、谁执行、在哪执行）
+   * 统一并进这一行，与右侧编码徽章同排，避免正文上下各挂一条碎信息。
+   */
   subtitle?: ReactNode;
   /** 被编辑文件的绝对路径；用于展示和传给 load/save */
   path: string;
@@ -154,41 +160,63 @@ export function CodeEditorDialog({
         ? "text-[var(--ok)]"
         : "text-faint";
 
+  // 编码与换行属于「这份文件的固有属性」，和底部的加载/保存状态是两类信息：
+  // 放到标题下方单独成徽章，切页、保存、变脏时都不会跟着状态文案一起跳动
+  const fileMeta =
+    file && !error
+      ? {
+          encoding: ENCODING_LABEL[file.encoding] ?? file.encoding,
+          newline: file.newline === "crlf" ? "CRLF" : "LF",
+        }
+      : null;
+
   return (
     <>
       <Modal
         title={title}
-        subtitle={subtitle}
+        subtitle={
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {subtitle}
+            {fileMeta && (
+              <span
+                className="inline-flex h-[18px] shrink-0 items-center gap-1.5 rounded-full border border-line bg-[var(--card-bg-soft)] px-2 font-mono text-[9.5px] tracking-[0.04em] text-dim"
+                title="保存时会按原编码与换行方式写回"
+              >
+                {fileMeta.encoding}
+                <span className="text-faint" aria-hidden="true">
+                  ·
+                </span>
+                {fileMeta.newline}
+              </span>
+            )}
+          </span>
+        }
         size="xl"
         maximizable
         maximized={maximized}
         onMaximizedChange={setMaximized}
         onClose={requestClose}
         dismissable={!saving}
-        footer={
-          <>
-            <div className={cx("mr-auto flex min-w-0 items-center gap-2 text-[11px]", statusClass)}>
-              {saving && <Icon name="refresh" size={12} className="animate-spin" />}
+        extra={
+          /* 状态与保存整体上移进标题栏：底部不再有操作栏，
+             编辑区和提示行直接贴到弹窗底边，纵向空间全留给代码 */
+          <div className="flex items-center gap-2">
+            <span className={cx("flex items-center gap-1.5 text-[10.5px]", statusClass)}>
+              {saving && <Icon name="refresh" size={11} className="animate-spin" />}
               <span className="font-medium">{status}</span>
-              {file && !error && (
-                <span className="hidden truncate text-[10.5px] text-faint sm:inline">
-                  {ENCODING_LABEL[file.encoding] ?? file.encoding} ·{" "}
-                  {file.newline === "crlf" ? "CRLF" : "LF"}
-                </span>
-              )}
-            </div>
-            <GlassButton size="sm" variant="ghost" onClick={requestClose} disabled={saving}>
-              关闭
-            </GlassButton>
+            </span>
             <GlassButton
-              size="sm"
+              size="xs"
               variant="primary"
+              className="px-3"
               onClick={() => void handleSave()}
               disabled={!dirty || loading || Boolean(error) || saving}
             >
               {saving ? "保存中…" : "保存"}
             </GlassButton>
-          </>
+            {/* 与放大/关闭之间留一道分隔，避免把「保存」误点成「关闭」 */}
+            <span className="mx-0.5 h-3.5 w-px bg-[var(--border)]" aria-hidden="true" />
+          </div>
         }
       >
         <div className={cx("flex flex-col gap-3", maximized && "min-h-0 flex-1")}>
@@ -261,17 +289,6 @@ export function CodeEditorDialog({
               }
             />
           )}
-
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[10.5px] leading-relaxed text-faint">
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="info" size={12} />
-              保存后直接写回原文件，启动页会使用最新脚本。
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="shield" size={12} />
-              批处理由系统 cmd 执行，工作目录为游戏根目录。
-            </span>
-          </div>
         </div>
       </Modal>
 

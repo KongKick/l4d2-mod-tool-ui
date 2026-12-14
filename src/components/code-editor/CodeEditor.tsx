@@ -30,6 +30,8 @@ export interface CodeEditorProps {
   ariaLabel?: string;
   /** 顶部右侧额外操作，例如重新加载 */
   headerActions?: ReactNode;
+  /** 覆盖顶部格式徽章；预览弹窗用它显示真实扩展名，而不是语言的默认后缀 */
+  badge?: string;
   /** Ctrl/Cmd+S 时触发；不传则不拦截快捷键 */
   onSave?: () => void;
   className?: string;
@@ -64,6 +66,7 @@ export function CodeEditor({
   placeholder,
   ariaLabel,
   headerActions,
+  badge,
   onSave,
   className,
 }: CodeEditorProps) {
@@ -107,7 +110,7 @@ export function CodeEditor({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[11.5px] font-semibold text-ink">{language.label}</span>
-            <span className="badge badge-accent shrink-0">{languageExtensionLabel(language)}</span>
+            <span className="badge badge-accent shrink-0">{badge ?? languageExtensionLabel(language)}</span>
           </div>
           <p className="truncate text-[10px] leading-[1.4] text-faint">{language.description}</p>
         </div>

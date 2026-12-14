@@ -4,13 +4,17 @@ import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { ConflictFileTree } from "./ConflictFileTree";
 import { ConflictModsDialog } from "./ConflictModsDialog";
+import { ConflictTextDialog } from "./ConflictTextDialog";
 import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
 import { cx } from "../lib/cx";
 import { writeClipboardText } from "../lib/clipboard";
-import { fileKind } from "../lib/vpkFileKind";
+import { useActiveRefresh } from "../lib/useActiveRefresh";
+import { fileKind, isTextPreviewable } from "../lib/vpkFileKind";
 
 interface Props {
   onNotify: (msg: string) => void;
+  /** 页面是否可见：页面常驻缓存，切回时需要重新检测，避免扫描数停在旧值 */
+  active?: boolean;
 }
 
 type Severity = "all" | "critical" | "warning" | "info";
@@ -49,7 +53,7 @@ const PREVIEW_COUNT = 2;
 /** 折叠行里预览几个 Mod：超出后出现「查看全部 Mod」入口 */
 const PREVIEW_MOD_COUNT = 3;
 
-export function ConflictPanel({ onNotify }: Props) {
+export function ConflictPanel({ onNotify, active = true }: Props) {
   const [result, setResult] = useState<ConflictResult | null>(null);
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState<Severity>("all");
@@ -59,6 +63,8 @@ export function ConflictPanel({ onNotify }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   // 全部 Mod 弹窗：记录当前查看的冲突组
   const [modsGroup, setModsGroup] = useState<ConflictGroup | null>(null);
+  // 文本预览弹窗：记录冲突组与要打开的内部文件路径
+  const [textTarget, setTextTarget] = useState<{ group: ConflictGroup; file: string } | null>(null);
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -68,6 +74,7 @@ export function ConflictPanel({ onNotify }: Props) {
       setExpanded(new Set());
       // 重新检测后旧分组已失效，关闭可能残留的弹窗
       setModsGroup(null);
+      setTextTarget(null);
     } catch (e) {
       onNotify("冲突检测失败：" + (e instanceof Error ? e.message : String(e)));
       setResult({ totalConflicts: 0, scannedVpks: 0, conflictGroups: [] });
@@ -79,6 +86,9 @@ export function ConflictPanel({ onNotify }: Props) {
   useEffect(() => {
     run();
   }, [run]);
+
+  // 页面常驻缓存：从其他页面切回时重新检测，让「扫描 N 个 VPK」跟随当前的 Mod 启用情况
+  useActiveRefresh(active, () => void run());
 
   const groups = (result?.conflictGroups ?? []).filter(
     (g) => filter === "all" || g.severity === filter,
@@ -319,7 +329,10 @@ export function ConflictPanel({ onNotify }: Props) {
                     </div>
                     {/* 两种形态共用同一个容器：切换时不会重新计算树或丢失滚动位置 */}
                     {viewMode === "tree" ? (
-                      <ConflictFileTree files={group.files} />
+                      <ConflictFileTree
+                        files={group.files}
+                        onOpenFile={(file) => setTextTarget({ group, file })}
+                      />
                     ) : (
                       <ol className="max-h-[320px] overflow-auto px-4 py-1">
                         {group.files.map((file, index) => {
@@ -341,6 +354,18 @@ export function ConflictPanel({ onNotify }: Props) {
                               <span className="min-w-0 flex-1 font-mono text-[11px] leading-[1.6] break-all text-dim">
                                 {file}
                               </span>
+                              {isTextPreviewable(file) && (
+                                <GlassButton
+                                  size="xs"
+                                  variant="ghost"
+                                  className="conflict-open-action shrink-0 self-center"
+                                  title="只读预览该文本文件在各 Mod 中的内容"
+                                  onClick={() => setTextTarget({ group, file })}
+                                >
+                                  <Icon name="code" size={10} />
+                                  打开
+                                </GlassButton>
+                              )}
                             </li>
                           );
                         })}
@@ -358,6 +383,15 @@ export function ConflictPanel({ onNotify }: Props) {
           })}
         </div>
       </div>
+
+      {/* 文本预览弹窗：左侧切换冲突组内的 Mod，右侧复用只读 CodeEditor */}
+      {textTarget && (
+        <ConflictTextDialog
+          group={textTarget.group}
+          file={textTarget.file}
+          onClose={() => setTextTarget(null)}
+        />
+      )}
 
       {/* 全部 Mod 弹窗：折叠行只预览 3 个，这里展示该冲突组涉及的全部 VPK */}
       {modsGroup && (
