@@ -34,7 +34,7 @@ import type { UpdateCheckResult } from "../lib/updateCheck";
 /** 有新版本时的结果类型（由 UpdateCheckResult 收窄） */
 type NewerResult = Extract<UpdateCheckResult, { status: "newer" }>;
 
-/** 选延迟最低且测速成功的源；全部超时则回退 GitHub 直连 */
+/** 选延迟最低且测速成功的源；全部超时则回退当前主源 */
 function fastestMirrorUrl(mirrors: UpdateMirror[]): string {
   const available = mirrors
     .filter((mirror) => mirror.latencyMs > 0)
@@ -137,7 +137,7 @@ export function UpdateDialog({ update, onClose, onNotify }: Props) {
       })
       .catch(() => {
         if (disposed) return;
-        setMirrors([{ url: "", latencyMs: -1 }]);
+        setMirrors([{ label: "自动选择", url: "", direct: true, latencyMs: 0 }]);
         setMirror("");
       });
     return () => {

@@ -1511,9 +1511,13 @@ export function refreshUpdateCheck(): Promise<UpdateCheckResult> {
   return apiPost<UpdateCheckResult>("/api/v1/update/refresh", {});
 }
 
-/** GitHub 安装包下载源：url 为空表示直连；latencyMs 为 -1 表示超时 */
+/** 安装包下载源：direct=true 时 url 是完整地址；false 时 url 是镜像前缀；latencyMs 为 -1 表示超时 */
 export interface UpdateMirror {
+  /** 展示名，如「GitCode 国内」「GitHub 直连」「ghfast 镜像」 */
+  label?: string;
   url: string;
+  /** true 表示 url 是完整安装包地址；false 表示镜像前缀 */
+  direct?: boolean;
   latencyMs: number;
 }
 
@@ -1548,7 +1552,7 @@ export interface UpdateProgress {
 /** 安装包下载进度 SSE 端点 */
 export const UPDATE_STREAM_URL = `${API_BASE}/api/v1/update/stream`;
 
-/** 让后端在应用内下载最新安装包（mirror 为空表示 GitHub 直连） */
+/** 让后端在应用内下载最新安装包（mirror 为空表示自动选择当前主源） */
 export function startUpdateDownload(mirror: string): Promise<UpdateProgress> {
   return apiPost<UpdateProgress>("/api/v1/update/download", { mirror });
 }

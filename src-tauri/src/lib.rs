@@ -156,21 +156,23 @@ fn launch_game(path: String, game_dir: String) -> Result<String, String> {
     launcher_log(&format!(
         "launch {}: {} (cwd {})",
         if batch { "batch" } else { "exe" },
-        canonical_target.display(),
-        canonical_root.display()
+        target.display(),
+        game_root.display()
     ));
     let child = if batch {
         #[cfg(windows)]
         {
-            spawn_batch(&canonical_target, &canonical_root)?
+            // 必须传原始路径而不是 canonicalize 的结果：Rust 在 Windows 上返回 \\?\ 扩展前缀，
+            // cmd.exe 不认这种路径（会报“系统找不到指定的路径”后直接退出），.exe 则不受影响。
+            spawn_batch(&target, &game_root)?
         }
         #[cfg(not(windows))]
         {
             return Err("批处理启动仅支持 Windows".to_string());
         }
     } else {
-        Command::new(&canonical_target)
-            .current_dir(&canonical_root)
+        Command::new(&target)
+            .current_dir(&game_root)
             .spawn()
             .map_err(|error| format!("启动游戏失败：{error}"))?
     };

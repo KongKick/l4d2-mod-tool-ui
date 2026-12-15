@@ -5,7 +5,7 @@ import { Icon } from "./Icon";
 import { cx } from "../lib/cx";
 
 interface Props {
-  /** 当前选中的镜像前缀；空字符串表示 GitHub 直连 */
+  /** 当前选中的下载源地址；空字符串表示自动选择 */
   value: string;
   mirrors: UpdateMirror[];
   /** 后端正在重新测速 */
@@ -18,9 +18,11 @@ const PANEL_WIDTH = 300;
 const PANEL_MAX_HEIGHT = 300;
 const EDGE_GAP = 8;
 
-function sourceLabel(url: string): string {
-  if (!url) return "GitHub 直连";
-  return url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+function sourceLabel(mirror: UpdateMirror): string {
+  if (mirror.label) return mirror.label;
+  if (mirror.direct) return "直连";
+  if (!mirror.url) return "自动选择";
+  return mirror.url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
 }
 
 function latencyText(mirror: UpdateMirror, probing: boolean): string {
@@ -111,7 +113,7 @@ export function UpdateMirrorSelect({ value, mirrors, probing, disabled, onChange
       >
         <Icon name="download" size={13} className="shrink-0 text-faint" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
-          {current ? sourceLabel(current.url) : "正在获取下载源…"}
+          {current ? sourceLabel(current) : "正在获取下载源…"}
         </span>
         {current && (
           <span className={cx("shrink-0 font-mono text-[10.5px]", latencyClass(current))}>
@@ -164,7 +166,7 @@ export function UpdateMirrorSelect({ value, mirrors, probing, disabled, onChange
                       : "text-dim hover:bg-[color-mix(in_srgb,var(--accent)_9%,transparent)] hover:text-ink",
                   )}
                 >
-                  <span className="min-w-0 flex-1 truncate">{sourceLabel(mirror.url)}</span>
+                  <span className="min-w-0 flex-1 truncate">{sourceLabel(mirror)}</span>
                   <span
                     className={cx(
                       "shrink-0 rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px]",
