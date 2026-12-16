@@ -28,6 +28,24 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   return result.data as T;
 }
 
+export async function apiPut<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const result: ApiResult<T> = await res.json();
+  if (result.code !== "0000") throw new ApiError(result.info);
+  return result.data as T;
+}
+
+export async function apiDelete<T>(path: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, { method: "DELETE" });
+  const result: ApiResult<T> = await res.json();
+  if (result.code !== "0000") throw new ApiError(result.info);
+  return result.data as T;
+}
+
 export type GameModDirKey = "root" | "disabled" | "workshop";
 
 /** 游戏目录下自动定位的 Mod 目录；root / disabled / workshop 与后端契约一致 */
@@ -300,6 +318,165 @@ export interface ModDetail extends ModInfo {
 
 export function getModDetail(fileName: string): Promise<ModDetail> {
   return apiGet<ModDetail>(`/api/v1/mods/detail?fileName=${encodeURIComponent(fileName)}`);
+}
+
+// ==================== VPK 浏览内容 / 编辑 ====================
+
+/** VPK 内部单个条目；path 已包含完整目录，前端据此建树 */
+export interface VpkEntry {
+  path: string;
+  /** 条目完整大小（preload + 数据段） */
+  sizeBytes: number;
+  /** 是否位于外部卷（xxx_001.vpk），外部条目当前只读展示 */
+  external: boolean;
+}
+
+/** 一次浏览请求的目录树摘要 */
+export interface VpkContent {
+  version: number;
+  fileCount: number;
+  totalBytes: number;
+  /** 是否允许进入编辑会话；v2 / 多卷为 false */
+  editable: boolean;
+  editBlockedReason: string | null;
+  /** 条目过多时后端只返回前一部分 */
+  truncated: boolean;
+  entries: VpkEntry[];
+}
+
+/** VPK 文本条目；encoding/newline 用于保存时按原格式写回 */
+export interface VpkTextFile {
+  path: string;
+  content: string;
+  encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "gb18030" | string;
+  newline: "crlf" | "lf" | string;
+  sizeBytes: number;
+  truncated: boolean;
+}
+
+/** 写时复制编辑会话；不可编辑时 sessionId 为 null */
+export interface VpkEditSession {
+  sessionId: string | null;
+  fileName: string;
+  editable: boolean;
+  editBlockedReason: string | null;
+  dirtyCount: number;
+}
+
+/** 写入工作区后的文件状态 */
+export interface VpkEditFile {
+  path: string;
+  sizeBytes: number;
+  dirtyCount: number;
+}
+
+/** 保存回 VPK 的结果 */
+export interface VpkCommitResult {
+  fileName: string;
+  fileCount: number;
+  dirtyCount: number;
+  sizeBytes: number;
+  backupPath: string | null;
+}
+
+/** 读取 VPK 目录树摘要；不读取文件正文 */
+export function getVpkContent(fileName: string): Promise<VpkContent> {
+  return apiGet<VpkContent>(`/api/v1/mods/vpk/entries?fileName=${encodeURIComponent(fileName)}`);
+}
+
+/** 图片/二进制预览地址；img 直接使用，避免 JSON base64 膨胀 */
+export function getVpkFileUrl(fileName: string, path: string, maxBytes = 8 * 1024 * 1024): string {
+  return `${API_BASE}/api/v1/mods/vpk/file?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}&maxBytes=${maxBytes}`;
+}
+
+/** 读取文本预览；maxBytes 默认 256KB */
+export function getVpkText(
+  fileName: string,
+  path: string,
+  maxBytes = 256 * 1024,
+): Promise<VpkTextFile> {
+  return apiGet<VpkTextFile>(
+    `/api/v1/mods/vpk/text?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}&maxBytes=${maxBytes}`,
+  );
+}
+
+/** 创建编辑会话；不可编辑时返回 editable=false 与原因 */
+export function beginVpkEdit(fileName: string): Promise<VpkEditSession> {
+  return apiPost<VpkEditSession>("/api/v1/mods/vpk/edit-session", { fileName });
+}
+
+/** 读取编辑会话中的文本（优先返回工作区版本） */
+export function getVpkEditText(sessionId: string, path: string): Promise<VpkTextFile> {
+  return apiGet<VpkTextFile>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/text?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 编辑会话中的原始字节预览地址；工作区有替换时返回替换后的内容 */
+export function getVpkEditFileUrl(
+  sessionId: string,
+  path: string,
+  version = 0,
+  maxBytes = 8 * 1024 * 1024,
+): string {
+  return `${API_BASE}/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}&maxBytes=${maxBytes}&v=${version}`;
+}
+
+/** 单个导入替换文件的体积上限，与后端 MAX_REPLACE_BYTES 保持一致 */
+export const VPK_MAX_REPLACE_BYTES = 256 * 1024 * 1024;
+
+/** 用本地文件替换 VPK 内已有条目；只写入编辑工作区，不立即修改原 VPK */
+export async function uploadVpkBinary(
+  sessionId: string,
+  path: string,
+  file: File,
+): Promise<VpkEditFile> {
+  const form = new FormData();
+  form.append("file", file, file.name || "replacement.bin");
+  const res = await fetch(
+    `${API_BASE}/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/binary?path=${encodeURIComponent(path)}`,
+    { method: "POST", body: form },
+  );
+  const text = await res.text();
+  let result: ApiResult<VpkEditFile> | null = null;
+  try {
+    result = JSON.parse(text) as ApiResult<VpkEditFile>;
+  } catch {
+    result = null;
+  }
+  if (!res.ok) {
+    throw new ApiError(result?.info || `上传失败（HTTP ${res.status}）`);
+  }
+  if (!result) throw new ApiError("上传响应格式异常");
+  if (result.code !== "0000") throw new ApiError(result.info);
+  return result.data as VpkEditFile;
+}
+
+/** 把编辑器内容写回会话工作区，不立即改原 VPK */
+export function saveVpkEditText(
+  sessionId: string,
+  path: string,
+  content: string,
+  encoding: string,
+  newline: string,
+): Promise<VpkEditFile> {
+  return apiPut<VpkEditFile>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/text?path=${encodeURIComponent(path)}`,
+    { content, encoding, newline },
+  );
+}
+
+/** 把工作区脏文件重建回 VPK */
+export function commitVpkEdit(sessionId: string): Promise<VpkCommitResult> {
+  return apiPost<VpkCommitResult>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/commit`,
+    {},
+  );
+}
+
+/** 放弃编辑会话并删除临时工作区 */
+export function cancelVpkEdit(sessionId: string): Promise<boolean> {
+  return apiDelete<boolean>(`/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}`);
 }
 
 /** 拉取 Mod 列表；排序由后端完成，前端只负责传字段与方向 */

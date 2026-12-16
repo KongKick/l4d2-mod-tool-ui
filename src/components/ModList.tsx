@@ -62,6 +62,8 @@ interface Props {
   onImportFiles: () => void;
   /** 跳转到当前软件的工坊页并打开指定工坊 ID */
   onOpenWorkshop: (workshopId: string) => void;
+  /** 打开独立的 VPK 浏览页；title 来自列表缓存，用于页面标题 */
+  onOpenVpk: (fileName: string, title?: string) => void;
 }
 
 /** 上次成功拉取的列表，用于后端启动期间先渲染，避免空白等待 */
@@ -142,6 +144,7 @@ export function ModList({
   onNotify,
   onImportFiles,
   onOpenWorkshop,
+  onOpenVpk,
 }: Props) {
   // 首屏优先用上次缓存渲染，后端就绪后再用真实数据覆盖
   const [cached] = useState<ModCache | null>(() => readCache());
@@ -164,7 +167,7 @@ export function ModList({
   const [batchRunning, setBatchRunning] = useState(false);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [saving, setSaving] = useState(false);
-  // 详情弹窗：只记录文件名，详情数据由弹窗自己按需拉取
+  // 详情弹窗只展示概览；VPK 浏览已拆成独立页面
   const [detailFile, setDetailFile] = useState<string | null>(null);
   // 加载顺序弹窗
   const [loadOrderOpen, setLoadOrderOpen] = useState(false);
@@ -732,6 +735,7 @@ export function ModList({
   /** 单个 Mod 的动作分发：行内更多菜单与右键菜单共用 */
   function runModAction(id: string, mod: ModInfo) {
     if (id === "detail") setDetailFile(mod.fileName);
+    else if (id === "content") onOpenVpk(mod.fileName, mod.title);
     else if (id === "copyTitle") void copyModTitle(mod);
     else if (id === "copyFileName") void copyFileName(mod);
     else if (id === "toggle") void toggle(mod);
@@ -824,6 +828,7 @@ export function ModList({
   function singleMenuEntries(mod: ModInfo): ContextMenuEntry[] {
     const entries: ContextMenuEntry[] = [
       { id: "detail", label: "详情", icon: "info" },
+      { id: "content", label: "浏览内容", icon: "folder" },
       { id: "copyTitle", label: "复制 Mod 名称", icon: "copy" },
       { id: "copyFileName", label: "复制文件名", icon: "copy" },
       "divider",
@@ -1841,6 +1846,7 @@ export function ModList({
           anchor={{ top: rowMenu.top, bottom: rowMenu.bottom, right: rowMenu.right }}
           items={[
             { id: "detail", label: "详情", icon: "info" },
+            { id: "content", label: "浏览内容", icon: "folder" },
             // 工坊行补充原项目的两个入口：跳转页面与复制工坊 ID
             ...(rowMenu.mod.location === "workshop"
               ? [
@@ -2069,7 +2075,18 @@ export function ModList({
         </Modal>
       )}
 
-      {detailFile && <ModDetailDialog fileName={detailFile} onClose={() => setDetailFile(null)} />}
+      {detailFile && (
+        <ModDetailDialog
+          key={detailFile}
+          fileName={detailFile}
+          onClose={() => setDetailFile(null)}
+          onOpenContent={(title) => {
+            const file = detailFile;
+            setDetailFile(null);
+            onOpenVpk(file, title);
+          }}
+        />
+      )}
 
       {loadOrderOpen && (
         <LoadOrderDialog

@@ -16,6 +16,8 @@ import { Modal } from "./ui";
 interface Props {
   fileName: string;
   onClose: () => void;
+  /** 关闭详情并进入独立的 VPK 浏览页 */
+  onOpenContent?: (title?: string) => void;
 }
 
 /** 一级标签配色与列表保持一致 */
@@ -62,7 +64,7 @@ async function openExternal(url: string) {
   }
 }
 
-export function ModDetailDialog({ fileName, onClose }: Props) {
+export function ModDetailDialog({ fileName, onClose, onOpenContent }: Props) {
   const [detail, setDetail] = useState<ModDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +96,20 @@ export function ModDetailDialog({ fileName, onClose }: Props) {
       subtitle={fileName}
       size="lg"
       onClose={onClose}
+      extra={
+        onOpenContent ? (
+          <GlassButton
+            size="xs"
+            variant="glass"
+            className="inline-flex items-center gap-1"
+            onClick={() => onOpenContent(detail?.title?.trim() || undefined)}
+            title="打开独立的 VPK 浏览页"
+          >
+            <Icon name="folder" size={12} />
+            浏览内容
+          </GlassButton>
+        ) : undefined
+      }
     >
       {loading && !detail ? (
         <DetailSkeleton />

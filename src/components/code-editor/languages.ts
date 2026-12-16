@@ -1,12 +1,14 @@
 import Prism from "prismjs";
 import "prismjs/components/prism-batch";
+import "prismjs/components/prism-clike";
+import "prismjs/components/prism-squirrel";
 import type { Grammar } from "prismjs";
 
 /**
  * 代码编辑器的语言定义。
  *
  * <p>编辑器本体只依赖这份注册表：新增语言时补充一个定义（以及对应的 Prism 语法），
- * 不需要改 CodeEditor 或文件弹窗。当前内置 BAT；`plaintext` 作为无高亮兜底。
+ * 不需要改 CodeEditor 或文件弹窗。当前内置 BAT 与 Squirrel（.nut）；`plaintext` 作为无高亮兜底。
  */
 export interface CodeLanguageDefinition {
   /** 稳定的语言 id，作为组件属性与 Prism 语法键使用 */
@@ -82,6 +84,16 @@ registerCodeLanguage({
   description: "批处理脚本，支持命令、变量、标签与注释高亮",
   extensions: ["bat", "cmd"],
   grammar: Prism.languages.batch,
+});
+
+/* L4D2 的 VScript 使用 Squirrel 3（.nut）。VPK 里的脚本数量多、函数调用密集，
+   单独注册一门语言后，浏览内容页的编辑器会按 .nut 后缀自动切换高亮。 */
+registerCodeLanguage({
+  id: "squirrel",
+  label: "Squirrel",
+  description: "Squirrel 脚本，支持关键字、字符串、数字、注释与函数名高亮",
+  extensions: ["nut"],
+  grammar: Prism.languages.squirrel,
 });
 
 registerCodeLanguage(PLAIN_TEXT);

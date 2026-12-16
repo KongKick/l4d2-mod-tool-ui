@@ -7,6 +7,7 @@ import { SettingsCard } from "./components/SettingsCard";
 import { GameDirHistoryDialog } from "./components/GameDirHistoryDialog";
 import { GameDirQuickSwitch } from "./components/GameDirQuickSwitch";
 import { ModList } from "./components/ModList";
+import { VpkContentPanel } from "./components/VpkContentPanel";
 import { LaunchPanel } from "./components/LaunchPanel";
 import { SnapshotPanel } from "./components/SnapshotPanel";
 import { ServerPanel } from "./components/ServerPanel";
@@ -18,6 +19,7 @@ import { ToolboxPanel } from "./components/ToolboxPanel";
 import { AboutPanel } from "./components/AboutPanel";
 import { ThemePanel } from "./components/ThemePanel";
 import { Toast, type ToastPayload } from "./components/Toast";
+import { ConfirmDialog } from "./components/ui";
 import { BackgroundLayer } from "./components/BackgroundLayer";
 import { Sidebar, TopNav, type SidebarSection, type NewerUpdate, type NavOrigin } from "./components/Sidebar";
 import { UpdateDialog } from "./components/UpdateDialog";
@@ -45,6 +47,14 @@ type View =
 
 /** 设置页内的二级页面状态：打开/关闭期间两页都保持挂载，避免快照导致玻璃文字重影 */
 type AboutPhase = "closed" | "opening" | "open" | "closing";
+
+/** VPK 浏览页与关于页同样是真实 DOM 的横向滑动层 */
+type VpkPhase = "closed" | "opening" | "open" | "closing";
+
+interface VpkPageState {
+  fileName: string;
+  title?: string;
+}
 
 const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "launch", label: "启动游戏", caption: "从游戏目录启动 L4D2", icon: "power" },
@@ -188,9 +198,18 @@ function App() {
   const [aboutPhase, setAboutPhase] = useState<AboutPhase>("closed");
   const [aboutSlide, setAboutSlide] = useState(false);
   const [aboutCoverInstant, setAboutCoverInstant] = useState(false);
+  // VPK 浏览页：独立整页层，从右侧推入，返回时向右推出
+  const [vpkPage, setVpkPage] = useState<VpkPageState | null>(null);
+  const [vpkPhase, setVpkPhase] = useState<VpkPhase>("closed");
+  const [vpkSlide, setVpkSlide] = useState(false);
+  const [vpkDirty, setVpkDirty] = useState(false);
+  const [vpkConfirmOpen, setVpkConfirmOpen] = useState(false);
+  const vpkAfterCloseRef = useRef<(() => void) | null>(null);
   const pageViewportRef = useRef<HTMLDivElement | null>(null);
   const aboutTimerRef = useRef<number | null>(null);
   const aboutRafRef = useRef<number | null>(null);
+  const vpkTimerRef = useRef<number | null>(null);
+  const vpkRafRef = useRef<number | null>(null);
   // 从 Mod 列表跳转工坊时携带的工坊 ID；工坊面板消费后清空
   const [workshopFocus, setWorkshopFocus] = useState<string | null>(null);
   // 发现的新版本：非空时展示更新弹窗（应用内下载 + 安装）
@@ -233,11 +252,13 @@ function App() {
     );
   }, [view]);
 
-  // 组件卸载时清掉关于页的动画定时器
+  // 组件卸载时清掉关于页/VPK 页的动画定时器
   useEffect(() => {
     return () => {
       if (aboutTimerRef.current !== null) window.clearTimeout(aboutTimerRef.current);
       if (aboutRafRef.current !== null) window.cancelAnimationFrame(aboutRafRef.current);
+      if (vpkTimerRef.current !== null) window.clearTimeout(vpkTimerRef.current);
+      if (vpkRafRef.current !== null) window.cancelAnimationFrame(vpkRafRef.current);
     };
   }, []);
 
@@ -470,6 +491,102 @@ function App() {
     setAboutCoverInstant(false);
   }
 
+  function clearVpkTimers() {
+    if (vpkTimerRef.current !== null) {
+      window.clearTimeout(vpkTimerRef.current);
+      vpkTimerRef.current = null;
+    }
+    if (vpkRafRef.current !== null) {
+      window.cancelAnimationFrame(vpkRafRef.current);
+      vpkRafRef.current = null;
+    }
+  }
+
+  /**
+   * 打开 VPK 浏览页：Mod 库仍留在原位，VPK 层从右侧滑入。
+   *
+   * <p>与设置→关于一致，使用真实 DOM 而不是视图快照。VPK 页面内部有长文件树、
+   * 输入框和编辑器，快照会切断焦点并让玻璃卡片在移动时出现文字重影。
+   */
+  function openVpkPage(fileName: string, title?: string) {
+    clearVpkTimers();
+    vpkAfterCloseRef.current = null;
+    setVpkDirty(false);
+    setVpkConfirmOpen(false);
+    // 浏览页始终属于 Mod 库，返回按钮和底层列表保持同一语义
+    setShowSettings(false);
+    setView("mods");
+    setVpkPage({ fileName, title: title?.trim() || undefined });
+    setVpkPhase("opening");
+    setVpkSlide(false);
+
+    if (prefersReducedMotion()) {
+      setVpkSlide(true);
+      setVpkPhase("open");
+      return;
+    }
+
+    // 先让 translateX(100%) 完成首次绘制，再切到 0，transition 才会真正发生
+    vpkRafRef.current = window.requestAnimationFrame(() => {
+      vpkRafRef.current = window.requestAnimationFrame(() => {
+        setVpkSlide(true);
+        vpkTimerRef.current = window.setTimeout(() => {
+          setVpkPhase("open");
+          vpkTimerRef.current = null;
+        }, 360);
+      });
+    });
+  }
+
+  function finishCloseVpkPage() {
+    clearVpkTimers();
+    const after = vpkAfterCloseRef.current;
+    vpkAfterCloseRef.current = null;
+    setVpkPage(null);
+    setVpkDirty(false);
+    setVpkConfirmOpen(false);
+    setVpkPhase("closed");
+    after?.();
+  }
+
+  /** 返回 Mod 库：VPK 层向右滑出，底层列表始终没有卸载 */
+  function beginCloseVpkPage() {
+    clearVpkTimers();
+    setVpkConfirmOpen(false);
+    setVpkPhase("closing");
+    setVpkSlide(false);
+
+    if (prefersReducedMotion()) {
+      finishCloseVpkPage();
+      return;
+    }
+
+    vpkTimerRef.current = window.setTimeout(() => {
+      vpkTimerRef.current = null;
+      finishCloseVpkPage();
+    }, 300);
+  }
+
+  /**
+   * 请求关闭 VPK 页。
+   *
+   * @param after 滑出完成后执行的动作；侧栏切到其他页面时用它接力导航。
+   */
+  function requestCloseVpkPage(after?: () => void) {
+    if (!vpkPage || vpkPhase === "closing") return;
+    vpkAfterCloseRef.current = after ?? null;
+    if (vpkDirty) {
+      setVpkConfirmOpen(true);
+      return;
+    }
+    beginCloseVpkPage();
+  }
+
+  function cancelVpkClose() {
+    vpkAfterCloseRef.current = null;
+    setVpkConfirmOpen(false);
+  }
+
   /**
    * 从启动页进入设置：保留当前 view，关闭设置后仍回到启动页。
    * 通用 toggleSettings 会把 view 切到 Mod 库，不适合这个入口。
@@ -542,8 +659,8 @@ function App() {
     };
   }
 
-  /** 切换菜单：设置页是覆盖层，切换时必须关掉，否则内容区一直停在设置卡片 */
-  function selectView(id: View, origin?: NavOrigin) {
+  /** 真正的菜单切换；VPK 页关闭后由它接力，不再检查 VPK 页状态 */
+  function navigateTo(id: View, origin?: NavOrigin) {
     if (CACHED_VIEWS.includes(id)) {
       setVisitedPages((prev) =>
         prev.includes(id) ? prev : [...prev, id],
@@ -559,8 +676,22 @@ function App() {
     setShowSettings(false);
   }
 
-  /** 设置开关：处在关于页时点击只回到设置卡片，再点一次才真正关闭 */
-  function toggleSettings(origin?: NavOrigin) {
+  /** 切换菜单：VPK 页作为 Mod 库的二级页，先滑出再切到目标页面 */
+  function selectView(id: View, origin?: NavOrigin) {
+    if (vpkPage) {
+      if (vpkPhase === "closing") return;
+      if (id === "mods") {
+        requestCloseVpkPage();
+        return;
+      }
+      requestCloseVpkPage(() => navigateTo(id, origin));
+      return;
+    }
+    navigateTo(id, origin);
+  }
+
+  /** 设置开关本体；VPK 页打开时由外层先关闭浏览页 */
+  function toggleSettingsNow(origin?: NavOrigin) {
     if (showSettings && view === "about") {
       closeAbout();
       return;
@@ -572,6 +703,16 @@ function App() {
     setNavOrigin(origin ? resolveNavSpan(origin) : null);
     setShowSettings(next);
     if (next) setView("mods");
+  }
+
+  /** 设置开关：处在关于页时点击只回到设置卡片，再点一次才真正关闭 */
+  function toggleSettings(origin?: NavOrigin) {
+    if (vpkPage) {
+      if (vpkPhase === "closing") return;
+      requestCloseVpkPage(() => toggleSettingsNow(origin));
+      return;
+    }
+    toggleSettingsNow(origin);
   }
 
   /** 从 Mod 列表跳转到当前软件的工坊页，并打开对应工坊详情 */
@@ -834,6 +975,39 @@ function App() {
   }
 
   /**
+   * VPK 浏览页：独立整页层，不再塞进 Mod 详情弹窗。
+   *
+   * <p>进入从右侧滑到原位，返回向右滑出；底层 Mod 库始终保留滚动位置和
+   * 170+ 行列表实例。打开完成后只隐藏 Mod 库，让软件壁纸透到 VPK 玻璃卡片后面；
+   * 滑出结束后才真正卸载 VPK 页。
+   */
+  function renderVpkStack() {
+    if (!vpkPage) return null;
+    return (
+      <div className="subpage-stage subpage-stage-vpk">
+        <div
+          data-page="vpk"
+          className={cx(
+            "subpage-vpk flex min-h-0 min-w-0 flex-col gap-3.5",
+            vpkSlide && "is-open",
+            vpkPhase === "closing" && "is-closing",
+            (vpkPhase === "opening" || vpkPhase === "closing") && "is-covered",
+          )}
+          aria-hidden={vpkPhase === "closing"}
+        >
+          <VpkContentPanel
+            key={vpkPage.fileName}
+            fileName={vpkPage.fileName}
+            title={vpkPage.title?.trim() || "浏览内容"}
+            onBack={requestCloseVpkPage}
+            onDirtyChange={setVpkDirty}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  /**
    * Mod 库页单独保留挂载。
    *
    * <p>Mod 库首屏会生成 170+ 行表格，切走时直接卸载、返回时整表重建，
@@ -842,15 +1016,17 @@ function App() {
    * 不重建 React 子树。
    */
   function renderModsPage(active: boolean) {
+    const hiddenByVpk = vpkPhase === "open";
     return (
       <div
         data-page="mods"
         className={cx(
           "flex min-h-0 min-w-0 flex-1 flex-col gap-3.5",
           pageEnterClass(active),
+          hiddenByVpk && "invisible",
         )}
         style={pageLayerStyle(active)}
-        aria-hidden={!active}
+        aria-hidden={!active || hiddenByVpk}
       >
         {renderHeader(MODS_TAB.caption, MODS_TAB.label)}
         <div className="min-h-0 flex-1">
@@ -862,6 +1038,7 @@ function App() {
             onNotify={notify}
             onImportFiles={pickAndImport}
             onOpenWorkshop={openWorkshopPage}
+            onOpenVpk={openVpkPage}
           />
         </div>
       </div>
@@ -870,6 +1047,8 @@ function App() {
 
   /** 页面层：已访问过的菜单页常驻，设置/关于走独立的左右滑动栈 */
   function renderPageLayer() {
+    // VPK 独立页打开时只把 Mod 库设为不可见，不切换 active，
+    // 避免底层列表重跑入场动画，也避免虚拟列表在隐藏状态下重算高度。
     const modsActive = !showSettingsStack && view === "mods";
     // 按首次访问顺序追加，避免后访问的页面插到现有页面前面导致真实 DOM 被移动，
     // 进而重置正在隐藏页里的 scrollTop。
@@ -887,6 +1066,7 @@ function App() {
           renderCachedPage(page, !showSettingsStack && view === page),
         )}
         {showSettingsStack && renderSettingsStack()}
+        {vpkPage && renderVpkStack()}
       </div>
     );
   }
@@ -918,7 +1098,7 @@ function App() {
           <div className="flex min-w-0 flex-1 flex-col gap-3.5">
             <TopNav
               sections={sections}
-              activeId={showSettingsPage || showAboutPage ? null : view}
+              activeId={showSettingsPage || showAboutPage ? null : vpkPage ? "mods" : view}
               disabled={config === null}
               onSelect={(id, origin) => selectView(id as View, origin)}
               onOpenTheme={() => setShowTheme(true)}
@@ -936,7 +1116,7 @@ function App() {
           <>
             <Sidebar
               sections={sections}
-              activeId={showSettingsPage || showAboutPage ? null : view}
+              activeId={showSettingsPage || showAboutPage ? null : vpkPage ? "mods" : view}
               disabled={config === null}
               onSelect={(id, origin) => selectView(id as View, origin)}
               onOpenTheme={() => setShowTheme(true)}
@@ -968,6 +1148,16 @@ function App() {
           onUse={(path) => void useQuickHistoryDir(path)}
           onDelete={(path) => void deleteQuickHistoryDir(path)}
           onOpen={(path) => void openQuickHistoryDir(path)}
+        />
+      )}
+      {vpkConfirmOpen && (
+        <ConfirmDialog
+          title="离开浏览内容？"
+          message="当前还有未保存的编辑或尚未写回 VPK 的工作区修改，离开会取消编辑会话并丢弃这些修改。"
+          confirmText="放弃并离开"
+          zIndex={60}
+          onCancel={cancelVpkClose}
+          onConfirm={beginCloseVpkPage}
         />
       )}
       <Toast toast={toast} onDismiss={dismissToast} />

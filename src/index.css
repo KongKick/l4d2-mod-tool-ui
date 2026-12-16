@@ -1858,18 +1858,27 @@ input.checkbox:disabled {
 }
 
 /* 关于层的独立裁切舞台：只裁关于页，不要给下面的设置页套 overflow/clip，
-   否则会改变设置页玻璃卡片的合成方式，顶部吸顶区会出现文字重影。 */
+   否则会改变设置页玻璃卡片的合成方式，顶部吸顶区会出现文字重影。
+   这里只能用 overflow 裁切，不能用 clip-path / mask：它们会形成新的 backdrop root，
+   舞台内所有玻璃的 backdrop-filter 就只能采样到舞台自身（空白），壁纸模糊整体失效，
+   关于页和 VPK 页的玻璃因此只剩一层没有模糊的底色，看起来比 Mod 库“生”得多。 */
 .subpage-stage {
   position: absolute;
   inset: 0;
   z-index: 2;
   overflow: hidden;
-  clip-path: inset(0);
   pointer-events: none;
 }
 
 .subpage-settings {
   z-index: 1;
+}
+
+/* VPK 页只从 Mod 库进入；单独抬高舞台，避免和设置栈的 z-index 抢层。
+   舞台自己接管指针事件，保证滑出过程中不会点到下面的 Mod 列表。 */
+.subpage-stage-vpk {
+  z-index: 3;
+  pointer-events: auto;
 }
 
 .subpage-settings.is-busy {
@@ -1969,6 +1978,81 @@ input.checkbox:disabled {
   z-index: 1;
 }
 
+/* VPK 浏览页：与关于页同一套真实 DOM 滑动舞台。
+   进入从右侧推到原位，返回再向右推出；底层 Mod 库始终保留。 */
+.subpage-vpk {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  transform: translate3d(100%, 0, 0);
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.subpage-vpk.is-open {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+
+/* 返回比进入略快，和设置→关于的退场节奏保持一致 */
+.subpage-vpk.is-closing {
+  transition-duration: 0.3s;
+}
+
+/* 静止时保持透明，让软件背景壁纸直接透到页面里；滑动过程中才临时铺一层
+   主题底色，避免底层 Mod 列表从 VPK 页的玻璃缝里露出来。
+   关于页用同样的方式处理二级页，这两页的玻璃观感才一致。 */
+.subpage-vpk::before {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(
+    152deg,
+    var(--bg-a) 0%,
+    var(--bg-b) 46%,
+    var(--bg-c) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.subpage-vpk.is-covered::before {
+  opacity: 1;
+  /* 关闭时底层列表会立刻恢复可见，临时底色必须同帧盖住，不能淡入 */
+  transition: none;
+}
+
+/* 左缘投影：页面向右退回时表现层级关系，静止后消失 */
+.subpage-vpk::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  width: 28px;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.28), transparent);
+  opacity: 0;
+  transform: translateX(-100%);
+  transition: opacity 0.18s ease;
+}
+
+.subpage-vpk.is-open.is-covered::after,
+.subpage-vpk.is-closing.is-covered::after {
+  opacity: 1;
+}
+
+.subpage-vpk > * {
+  position: relative;
+  z-index: 1;
+}
+
 :root[data-motion="reduced"] .page-enter,
 :root[data-motion="reduced"] .page-nav-enter,
 :root[data-motion="reduced"] .page-nav-enter-top,
@@ -1979,7 +2063,10 @@ input.checkbox:disabled {
 }
 
 :root[data-motion="reduced"] .subpage-about,
-:root[data-motion="reduced"] .subpage-about::before {
+:root[data-motion="reduced"] .subpage-about::before,
+:root[data-motion="reduced"] .subpage-vpk,
+:root[data-motion="reduced"] .subpage-vpk::before,
+:root[data-motion="reduced"] .subpage-vpk::after {
   transition: none;
 }
 

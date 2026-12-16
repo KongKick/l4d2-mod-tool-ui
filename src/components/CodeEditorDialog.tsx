@@ -8,6 +8,31 @@ import { Icon } from "./Icon";
 import { cx } from "../lib/cx";
 import type { ScriptFileContent } from "../lib/scriptFile";
 
+export interface CodeEditorDialogLabels {
+  /** 编辑器的无障碍名称 */
+  ariaLabel: string;
+  /** 读取中的占位文字 */
+  loadingText: string;
+  /** 读取失败的标题 */
+  errorTitle: string;
+  /** 保存成功的通知 */
+  savedText: string;
+  /** 保存失败通知的前缀，后面接具体原因 */
+  saveFailedText: string;
+  /** 关闭时放弃未保存修改的确认说明 */
+  discardMessage: string;
+}
+
+/** 默认文案面向启动脚本的 .bat / .cmd；其他文件类型（如 VPK 内文本）由调用方覆写 */
+const DEFAULT_LABELS: CodeEditorDialogLabels = {
+  ariaLabel: "批处理脚本编辑器",
+  loadingText: "正在读取脚本内容…",
+  errorTitle: "脚本读取失败",
+  savedText: "脚本已保存",
+  saveFailedText: "保存脚本失败",
+  discardMessage: "当前脚本还有未保存的内容，关闭后这些修改会丢失。",
+};
+
 export interface CodeEditorDialogProps {
   title: string;
   /**
@@ -32,6 +57,8 @@ export interface CodeEditorDialogProps {
   save: (path: string, content: string, file: ScriptFileContent) => Promise<void>;
   onClose: () => void;
   onNotify?: (message: string) => void;
+  /** 覆写弹窗内的提示文案；不传时使用批处理脚本的默认措辞 */
+  labels?: Partial<CodeEditorDialogLabels>;
 }
 
 const ENCODING_LABEL: Record<string, string> = {
@@ -62,7 +89,9 @@ export function CodeEditorDialog({
   save,
   onClose,
   onNotify,
+  labels,
 }: CodeEditorDialogProps) {
+  const text: CodeEditorDialogLabels = { ...DEFAULT_LABELS, ...labels };
   const [file, setFile] = useState<ScriptFileContent | null>(null);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
@@ -122,9 +151,9 @@ export function CodeEditorDialog({
       await save(path, draft, file);
       setFile({ ...file, content: draft });
       setSaved(true);
-      onNotify?.("脚本已保存");
+      onNotify?.(text.savedText);
     } catch (reason) {
-      onNotify?.(`保存脚本失败：${errorText(reason)}`);
+      onNotify?.(`${text.saveFailedText}：${errorText(reason)}`);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -239,7 +268,7 @@ export function CodeEditorDialog({
               style={maximized ? undefined : { height }}
             >
               <Icon name="refresh" size={20} className="animate-spin text-[var(--accent)]" />
-              <p className="text-[11.5px] text-faint">正在读取脚本内容…</p>
+              <p className="text-[11.5px] text-faint">{text.loadingText}</p>
             </div>
           ) : error ? (
             <div
@@ -251,7 +280,7 @@ export function CodeEditorDialog({
             >
               <EmptyState
                 icon="alert"
-                title="脚本读取失败"
+                title={text.errorTitle}
                 desc={error}
                 action={
                   <GlassButton
@@ -273,7 +302,7 @@ export function CodeEditorDialog({
               height={height}
               fill={maximized}
               autoFocus
-              ariaLabel="批处理脚本编辑器"
+              ariaLabel={text.ariaLabel}
               onSave={() => void handleSave()}
               headerActions={
                 <GlassButton
@@ -295,7 +324,7 @@ export function CodeEditorDialog({
       {confirmDiscard && (
         <ConfirmDialog
           title="放弃未保存的修改？"
-          message="当前脚本还有未保存的内容，关闭后这些修改会丢失。"
+          message={text.discardMessage}
           confirmText="放弃修改"
           cancelText="继续编辑"
           tone="danger"
