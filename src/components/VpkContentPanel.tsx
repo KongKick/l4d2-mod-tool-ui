@@ -1,20 +1,31 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   beginVpkEdit,
   cancelVpkEdit,
   commitVpkEdit,
+  exportVpkNut,
   formatSize,
   getVpkContent,
   getVpkEditFileUrl,
+  getVpkEditPcfPreview,
   getVpkEditText,
+  getVpkEditVtfPreview,
   getVpkFileUrl,
+  getVpkPcfPreview,
   getVpkText,
+  getVpkVtfPreview,
   saveVpkEditText,
   uploadVpkBinary,
   VPK_MAX_REPLACE_BYTES,
   type VpkContent,
   type VpkEditSession,
+  type VpkPcfComponent,
+  type VpkPcfPreview,
+  type VpkPcfProperty,
+  type VpkPcfSystem,
   type VpkTextFile,
+  type VpkVtfPreview,
 } from "../api";
 import { cx } from "../lib/cx";
 import { fileKind } from "../lib/vpkFileKind";
@@ -27,6 +38,7 @@ import {
 } from "../lib/vpkTree";
 import type { ScriptEncoding, ScriptFileContent, ScriptNewline } from "../lib/scriptFile";
 import { CodeEditorDialog } from "./CodeEditorDialog";
+import { CodeEditor } from "./code-editor/CodeEditor";
 import { getCodeLanguageForPath } from "./code-editor/languages";
 import { GlassButton } from "./GlassButton";
 import { Icon, type IconName } from "./Icon";
@@ -41,6 +53,11 @@ import { ConfirmDialog, EmptyState, Modal } from "./ui";
  */
 
 const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "bmp"]);
+const AUDIO_EXTENSIONS = new Set(["wav", "mp3", "ogg"]);
+/** Valve 贴图格式：需要后端解码成 PNG 再展示 */
+const VTF_EXTENSIONS = new Set(["vtf"]);
+/** Source 粒子系统文件：二进制 DMX，只做只读结构预览 */
+const PCF_EXTENSIONS = new Set(["pcf"]);
 const TEXT_EXTENSIONS = new Set([
   "txt",
   "cfg",
@@ -63,6 +80,7 @@ const TEXT_EXTENSIONS = new Set([
   "rad",
   "ent",
   "fgd",
+  "vcd",
 ]);
 const MAX_EDIT_BYTES = 8 * 1024 * 1024;
 
@@ -100,6 +118,40 @@ function isImagePath(path: string): boolean {
   return IMAGE_EXTENSIONS.has(extensionOf(path));
 }
 
+function isAudioPath(path: string): boolean {
+  return AUDIO_EXTENSIONS.has(extensionOf(path));
+}
+
+function isVtfPath(path: string): boolean {
+  return VTF_EXTENSIONS.has(extensionOf(path));
+}
+
+function isPcfPath(path: string): boolean {
+  return PCF_EXTENSIONS.has(extensionOf(path));
+}
+
+function isVcdPath(path: string): boolean {
+  return extensionOf(path) === "vcd";
+}
+
+/** VCD 文本场景脚本的快速摘要：版本、actor/channel/event 数量与 fps */
+function summarizeVcd(content: string) {
+  const version = content.match(/^\/\/\s*Choreo version\s+(\S+)/m)?.[1] ?? null;
+  const count = (pattern: RegExp) => (content.match(pattern) ?? []).length;
+  return {
+    version,
+    actors: count(/^[ \t]*actor\s+"/gm),
+    channels: count(/^[ \t]*channel\s+"/gm),
+    events: count(/^[ \t]*event\s+\w+/gm),
+    fps: content.match(/^[ \t]*fps[ \t]+(\d+)/m)?.[1] ?? null,
+  };
+}
+
+/** .nuc 是 ICE 加密后的 .nut 源码：后端读取时自动解密、写回时自动加密 */
+function isNucPath(path: string): boolean {
+  return extensionOf(path) === "nuc";
+}
+
 function baseName(path: string): string {
   return path.replace(/\\/g, "/").split("/").pop() ?? path;
 }
@@ -109,7 +161,7 @@ function errorMessage(error: unknown): string {
 }
 
 function fileIcon(path: string): IconName {
-  if (isImagePath(path)) return "image";
+  if (isImagePath(path) || isVtfPath(path)) return "image";
   if (isTextPath(path)) return "code";
   const extension = extensionOf(path);
   if (["bsp", "nav"].includes(extension)) return "layers";
@@ -117,6 +169,211 @@ function fileIcon(path: string): IconName {
   if (["wav", "mp3", "ogg"].includes(extension)) return "downloads";
   if (["pcf", "vcd"].includes(extension)) return "sparkle";
   return "hash";
+}
+
+/** PCF 粒子系统的组件分组定义与展示顺序 */
+const PCF_SECTIONS: {
+  key: keyof Pick<
+    VpkPcfSystem,
+    "renderers" | "initializers" | "operators" | "emitters" | "children" | "constraints" | "forces"
+  >;
+  label: string;
+}[] = [
+  { key: "renderers", label: "渲染器" },
+  { key: "initializers", label: "初始化器" },
+  { key: "operators", label: "操作符" },
+  { key: "emitters", label: "发射器" },
+  { key: "children", label: "子粒子系统" },
+  { key: "constraints", label: "约束" },
+  { key: "forces", label: "力场" },
+];
+
+function PcfPropertyRows({ properties }: { properties: VpkPcfProperty[] }) {
+  return (
+    <div className="grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
+      {properties.map((property) => (
+        <div key={property.name} className="flex min-w-0 gap-1.5 font-mono text-[10px] leading-relaxed">
+          <span className="shrink-0 text-faint">{property.name}</span>
+          <span className="min-w-0 break-all text-dim">
+            {property.value === "" ? <span className="italic text-faint">（空）</span> : property.value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PcfComponentCard({ component }: { component: VpkPcfComponent }) {
+  const showAlias = component.name && component.name !== component.functionName;
+  return (
+    <div className="min-w-0 rounded-[6px] border border-line bg-[color-mix(in_srgb,var(--card-bg-soft)_65%,transparent)] p-2">
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <span className="min-w-0 break-all text-[11px] font-medium text-ink">
+          {component.functionName}
+        </span>
+        {showAlias && (
+          <span className="min-w-0 truncate font-mono text-[9.5px] text-faint" title={component.name}>
+            {component.name}
+          </span>
+        )}
+        {component.type && (
+          <span
+            className="ml-auto shrink-0 font-mono text-[9px] text-faint"
+            title={component.type}
+          >
+            {component.type.replace(/^DmeParticle/, "")}
+          </span>
+        )}
+      </div>
+      {component.properties.length > 0 ? (
+        <div className="mt-1 space-y-0.5">
+          {component.properties.map((property) => (
+            <div
+              key={property.name}
+              className="flex min-w-0 gap-1.5 font-mono text-[10px] leading-relaxed"
+            >
+              <span className="shrink-0 text-faint">{property.name}</span>
+              <span className="min-w-0 break-all text-dim">
+                {property.value === "" ? (
+                  <span className="italic text-faint">（空）</span>
+                ) : (
+                  property.value
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-1 font-mono text-[9.5px] text-faint">无参数</p>
+      )}
+    </div>
+  );
+}
+
+/** PCF 只读结构预览：按粒子系统折叠展示，展开后查看组件与参数 */
+function PcfPreviewContent({
+  preview,
+  expandedSystems,
+  onToggleSystem,
+}: {
+  preview: VpkPcfPreview;
+  expandedSystems: Set<number>;
+  onToggleSystem: (index: number) => void;
+}) {
+  if (!preview.decodable) {
+    return (
+      <EmptyState
+        icon="sparkle"
+        title="暂无法解析此粒子文件"
+        desc={preview.reason ?? "未知的二进制格式"}
+      />
+    );
+  }
+  if (preview.systems.length === 0) {
+    return (
+      <EmptyState
+        icon="sparkle"
+        title="未发现粒子系统定义"
+        desc={`文件已识别为 DMX binary ${preview.encodingVersion} / ${preview.formatLabel}，共 ${preview.elementCount} 个元素，但没有 DmeParticleSystemDefinition。`}
+      />
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-faint">
+        <span className="badge">PCF</span>
+        <span className="badge">只读</span>
+        <span>DMX binary {preview.encodingVersion}</span>
+        <span>·</span>
+        <span>{preview.formatLabel}</span>
+        <span>·</span>
+        <span>{preview.elementCount} 个元素</span>
+        <span>·</span>
+        <span>{preview.systemCount} 个粒子系统</span>
+      </div>
+      <div className="space-y-1.5">
+        {preview.systems.map((system, index) => {
+          const open = expandedSystems.has(index);
+          const sections = PCF_SECTIONS.map((section) => ({
+            label: section.label,
+            items: system[section.key],
+          })).filter((section) => section.items.length > 0);
+          return (
+            <div
+              key={`${system.name}:${index}`}
+              className="overflow-hidden rounded-[8px] border border-line bg-[var(--card-bg-soft)]"
+            >
+              <button
+                type="button"
+                onClick={() => onToggleSystem(index)}
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_7%,var(--card-bg-soft))]"
+                aria-expanded={open}
+              >
+                <Icon
+                  name="chevron"
+                  size={12}
+                  className={cx("shrink-0 text-faint transition-transform", open && "rotate-90")}
+                />
+                <span className="shrink-0 text-[11.5px] font-semibold text-ink">{system.name}</span>
+                {system.material && (
+                  <span
+                    className="min-w-0 truncate font-mono text-[10px] text-faint"
+                    title={system.material}
+                  >
+                    {system.material}
+                  </span>
+                )}
+                <span className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
+                  {sections.map((section) => (
+                    <span
+                      key={section.label}
+                      className="rounded-[4px] bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] px-1.5 py-0.5 text-[9px] text-dim"
+                    >
+                      {section.label} {section.items.length}
+                    </span>
+                  ))}
+                  {sections.length === 0 && (
+                    <span className="text-[9.5px] text-faint">仅属性</span>
+                  )}
+                </span>
+              </button>
+              {open && (
+                <div className="space-y-2.5 border-t border-line p-2.5">
+                  {system.properties.length > 0 && (
+                    <div>
+                      <div className="mb-1 text-[10px] font-semibold text-dim">系统属性</div>
+                      <PcfPropertyRows properties={system.properties} />
+                    </div>
+                  )}
+                  {sections.map((section) => (
+                    <div key={section.label}>
+                      <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold text-dim">
+                        <span>{section.label}</span>
+                        <span className="rounded-[4px] bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[9px] font-normal text-faint">
+                          {section.items.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-2">
+                        {section.items.map((component, componentIndex) => (
+                          <PcfComponentCard
+                            key={`${component.name}:${componentIndex}`}
+                            component={component}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {system.properties.length === 0 && sections.length === 0 && (
+                    <p className="text-[10.5px] text-faint">该粒子系统没有附加属性或组件。</p>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -144,6 +401,13 @@ export function VpkContentPanel({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewReloadToken, setPreviewReloadToken] = useState(0);
+  const [vtfPreview, setVtfPreview] = useState<VpkVtfPreview | null>(null);
+  const [vtfLoading, setVtfLoading] = useState(false);
+  const [vtfError, setVtfError] = useState<string | null>(null);
+  const [pcfPreview, setPcfPreview] = useState<VpkPcfPreview | null>(null);
+  const [pcfLoading, setPcfLoading] = useState(false);
+  const [pcfError, setPcfError] = useState<string | null>(null);
+  const [pcfExpanded, setPcfExpanded] = useState<Set<number>>(new Set());
 
   const [session, setSession] = useState<VpkEditSession | null>(null);
   const [dirtyCount, setDirtyCount] = useState(0);
@@ -151,6 +415,7 @@ export function VpkContentPanel({
   /** 正在通用编辑器弹窗里修改的条目；null 表示编辑器未打开 */
   const [editPath, setEditPath] = useState<string | null>(null);
   const [committing, setCommitting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [cancelSessionOpen, setCancelSessionOpen] = useState(false);
@@ -200,6 +465,21 @@ export function VpkContentPanel({
   const canReplace = Boolean(
     selectedEntry && content?.editable && !selectedEntry.external,
   );
+  const canExportNut = Boolean(
+    selectedEntry && !selectedEntry.external && isNucPath(selectedEntry.path),
+  );
+  // 预览高亮：凡是在语言注册表里有语法定义的后缀（.nut / .nuc / .res / .bat 等）都用只读编辑器展示
+  const previewPath = selectedEntry?.path ?? "";
+  const previewLanguage = selectedEntry ? getCodeLanguageForPath(previewPath) : null;
+  const previewHighlighted = Boolean(previewLanguage?.grammar);
+  const previewBadge = isNucPath(previewPath)
+    ? (preview?.truncated ? "NUT · 片段" : "NUT")
+    : (() => {
+        const label = extensionOf(previewPath).toUpperCase() || "TXT";
+        return preview?.truncated ? `${label} · 片段` : label;
+      })();
+  const vcdSummary =
+    preview && isVcdPath(previewPath) ? summarizeVcd(preview.content) : null;
 
   const hasUnsavedChanges = dirtyCount > 0;
 
@@ -250,6 +530,11 @@ export function VpkContentPanel({
     setExpanded(new Set());
     setPreview(null);
     setPreviewError(null);
+    setVtfPreview(null);
+    setVtfError(null);
+    setPcfPreview(null);
+    setPcfError(null);
+    setPcfExpanded(new Set());
     setReplaceTargetPath(null);
     setPendingReplace(null);
     setReplaceConfirmOpen(false);
@@ -310,6 +595,84 @@ export function VpkContentPanel({
       active = false;
     };
   }, [fileName, selectedEntry, content, previewReloadToken, session?.sessionId, dirtyPaths, fileModalOpen]);
+
+  // .vtf 贴图预览：命中后缀时走后端解码 PNG；工作区有替换时优先读取替换后的贴图。
+  useEffect(() => {
+    if (!fileModalOpen || !selectedEntry || !isVtfPath(selectedEntry.path) || selectedEntry.external) {
+      setVtfPreview(null);
+      setVtfError(null);
+      setVtfLoading(false);
+      return;
+    }
+    const token = ++previewTokenRef.current;
+    let active = true;
+    setVtfLoading(true);
+    setVtfError(null);
+    const sessionId = session?.sessionId;
+    const request = sessionId && dirtyPaths.has(selectedEntry.path)
+      ? getVpkEditVtfPreview(sessionId, selectedEntry.path)
+      : getVpkVtfPreview(fileName, selectedEntry.path);
+    request
+      .then((result) => {
+        if (!active || token !== previewTokenRef.current) return;
+        setVtfPreview(result);
+        setVtfLoading(false);
+      })
+      .catch((error) => {
+        if (!active || token !== previewTokenRef.current) return;
+        setVtfPreview(null);
+        setVtfLoading(false);
+        setVtfError(errorMessage(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [fileName, selectedEntry, previewReloadToken, session?.sessionId, dirtyPaths, fileModalOpen]);
+
+  // .pcf 粒子文件预览：命中后缀时走后端二进制 DMX 解析；工作区有替换时优先读取替换后的文件。
+  useEffect(() => {
+    if (!fileModalOpen || !selectedEntry || !isPcfPath(selectedEntry.path) || selectedEntry.external) {
+      setPcfPreview(null);
+      setPcfError(null);
+      setPcfLoading(false);
+      setPcfExpanded(new Set());
+      return;
+    }
+    const token = ++previewTokenRef.current;
+    let active = true;
+    setPcfLoading(true);
+    setPcfError(null);
+    const sessionId = session?.sessionId;
+    const request = sessionId && dirtyPaths.has(selectedEntry.path)
+      ? getVpkEditPcfPreview(sessionId, selectedEntry.path)
+      : getVpkPcfPreview(fileName, selectedEntry.path);
+    request
+      .then((result) => {
+        if (!active || token !== previewTokenRef.current) return;
+        setPcfPreview(result);
+        setPcfExpanded(new Set(result.systems.length > 0 ? [0] : []));
+        setPcfLoading(false);
+      })
+      .catch((error) => {
+        if (!active || token !== previewTokenRef.current) return;
+        setPcfPreview(null);
+        setPcfExpanded(new Set());
+        setPcfLoading(false);
+        setPcfError(errorMessage(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [fileName, selectedEntry, previewReloadToken, session?.sessionId, dirtyPaths, fileModalOpen]);
+
+  function togglePcfSystem(index: number) {
+    setPcfExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
 
   function toggleDir(path: string) {
     setExpanded((previous) => {
@@ -421,6 +784,38 @@ export function VpkContentPanel({
     }
     setActionError(null);
     setStatus(`${message}，尚未写回 VPK`);
+  }
+
+  /**
+   * 把 .nuc 解密后的源码另存为 .nut 文件。
+   *
+   * <p>目标路径由桌面端保存对话框选择，写入由后端完成（只读 VPK/工作区，不改原文件）；
+   * 有编辑会话且该条目已改过时，导出的是工作区里的修改版本。
+   */
+  async function exportNut(path: string) {
+    if (exporting) return;
+    if (!("__TAURI_INTERNALS__" in window)) {
+      setActionError("导出 .nut 需要在桌面应用中使用");
+      setStatus(null);
+      return;
+    }
+    try {
+      const target = await save({
+        title: "导出 .nut 源码",
+        defaultPath: baseName(path).replace(/\.nuc$/i, ".nut"),
+        filters: [{ name: "Squirrel 脚本", extensions: ["nut"] }],
+      });
+      if (!target) return;
+      setExporting(true);
+      setActionError(null);
+      setStatus(null);
+      const written = await exportVpkNut(fileName, path, target, session?.sessionId ?? undefined);
+      setStatus(`已导出解密后的源码 → ${written}`);
+    } catch (error) {
+      setActionError("导出 .nut 失败：" + errorMessage(error));
+    } finally {
+      setExporting(false);
+    }
   }
 
   /** 打开系统文件选择器；目标路径单独保存，避免选择期间切换选中项导致替换错文件。 */
@@ -753,6 +1148,23 @@ export function VpkContentPanel({
                 <Icon name="import" size={12} />
                 {uploading ? "替换中…" : "替换"}
               </GlassButton>
+              {/* 仅在选中 .nuc 时出现：把自动解密的源码另存为 .nut */}
+              {selectedEntry && isNucPath(selectedEntry.path) && (
+                <GlassButton
+                  size="xs"
+                  variant="glass"
+                  onClick={() => void exportNut(selectedEntry.path)}
+                  disabled={!canExportNut || exporting}
+                  title={
+                    canExportNut
+                      ? "把解密后的 .nuc 源码另存为 .nut 文件"
+                      : "外部卷条目暂不支持导出"
+                  }
+                >
+                  <Icon name="download" size={12} />
+                  {exporting ? "导出中…" : "导出 .nut"}
+                </GlassButton>
+              )}
             </div>
             <span className="mx-0.5 hidden h-4 w-px bg-[var(--border)] sm:block" aria-hidden="true" />
             <GlassButton size="xs" variant="ghost" onClick={expandAll}>
@@ -861,6 +1273,18 @@ export function VpkContentPanel({
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                  {canExportNut && (
+                    <GlassButton
+                      size="xs"
+                      variant="glass"
+                      onClick={() => void exportNut(selectedEntry.path)}
+                      disabled={exporting}
+                      title="把解密后的 .nuc 源码另存为 .nut 文件"
+                    >
+                      <Icon name="download" size={12} />
+                      {exporting ? "导出中…" : "导出 .nut"}
+                    </GlassButton>
+                  )}
                   {canReplace && (
                     <GlassButton
                       size="xs"
@@ -912,6 +1336,129 @@ export function VpkContentPanel({
                       className="max-h-[360px] max-w-full rounded-[6px] object-contain"
                     />
                   </div>
+                ) : isVtfPath(selectedEntry.path) ? (
+                  vtfLoading ? (
+                    <div className="space-y-2 animate-pulse">
+                      <div className="h-4 w-1/2 rounded bg-[var(--card-bg-soft)]" />
+                      <div className="h-52 rounded bg-[var(--card-bg-soft)]" />
+                    </div>
+                  ) : vtfError ? (
+                    <EmptyState
+                      icon="alert"
+                      title="读取贴图失败"
+                      desc={vtfError}
+                      action={
+                        <GlassButton
+                          size="sm"
+                          variant="glass"
+                          onClick={() => setPreviewReloadToken((value) => value + 1)}
+                        >
+                          重试
+                        </GlassButton>
+                      }
+                    />
+                  ) : vtfPreview ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-faint">
+                        <span className="badge">VTF</span>
+                        <span>
+                          {vtfPreview.width} × {vtfPreview.height}
+                        </span>
+                        <span>·</span>
+                        <span>{vtfPreview.formatName}</span>
+                        <span>·</span>
+                        <span>{vtfPreview.mipmapCount} 层 mip</span>
+                        {vtfPreview.frames > 1 && (
+                          <>
+                            <span>·</span>
+                            <span>{vtfPreview.frames} 帧</span>
+                          </>
+                        )}
+                        {(vtfPreview.flags & 0x3000) !== 0 && (
+                          <span className="badge badge-accent">含透明通道</span>
+                        )}
+                      </div>
+                      {vtfPreview.decodable && vtfPreview.imageBase64 ? (
+                        <div className="grid min-h-[300px] place-items-center overflow-auto rounded-[8px] border border-line bg-[var(--card-bg-soft)] p-3">
+                          <img
+                            src={`data:image/png;base64,${vtfPreview.imageBase64}`}
+                            alt={selectedEntry.path}
+                            className="max-h-[360px] max-w-full rounded-[6px] object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <EmptyState
+                          icon="image"
+                          title="暂无法解码此贴图"
+                          desc={vtfPreview.reason ?? "未知格式"}
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <EmptyState icon="image" title="贴图内容为空" />
+                  )
+                ) : isPcfPath(selectedEntry.path) ? (
+                  pcfLoading ? (
+                    <div className="space-y-2 animate-pulse">
+                      <div className="h-4 w-2/3 rounded bg-[var(--card-bg-soft)]" />
+                      <div className="h-10 rounded bg-[var(--card-bg-soft)]" />
+                      <div className="h-10 rounded bg-[var(--card-bg-soft)]" />
+                      <div className="h-10 rounded bg-[var(--card-bg-soft)]" />
+                    </div>
+                  ) : pcfError ? (
+                    <EmptyState
+                      icon="alert"
+                      title="读取粒子文件失败"
+                      desc={pcfError}
+                      action={
+                        <GlassButton
+                          size="sm"
+                          variant="glass"
+                          onClick={() => setPreviewReloadToken((value) => value + 1)}
+                        >
+                          重试
+                        </GlassButton>
+                      }
+                    />
+                  ) : pcfPreview ? (
+                    <PcfPreviewContent
+                      preview={pcfPreview}
+                      expandedSystems={pcfExpanded}
+                      onToggleSystem={togglePcfSystem}
+                    />
+                  ) : (
+                    <EmptyState icon="sparkle" title="粒子内容为空" />
+                  )
+                ) : isAudioPath(selectedEntry.path) ? (
+                  <div className="grid min-h-[220px] place-items-center rounded-[8px] border border-line bg-[var(--card-bg-soft)] p-5">
+                    <div className="w-full max-w-[460px] space-y-3">
+                      <div className="flex items-center gap-2 text-xs text-dim">
+                        <Icon name="downloads" size={14} />
+                        <span className="truncate font-mono text-[11px] text-text">
+                          {baseName(selectedEntry.path)}
+                        </span>
+                        <span className="badge ml-auto">{extensionOf(selectedEntry.path).toUpperCase()}</span>
+                      </div>
+                      <audio
+                        key={`${selectedEntry.path}:${previewReloadToken}:${selectedHasWorkspaceVersion ? "ws" : "vpk"}`}
+                        controls
+                        preload="metadata"
+                        className="w-full"
+                        src={
+                          selectedHasWorkspaceVersion && session?.sessionId
+                            ? getVpkEditFileUrl(
+                                session.sessionId,
+                                selectedEntry.path,
+                                previewReloadToken,
+                              )
+                            : getVpkFileUrl(fileName, selectedEntry.path)
+                        }
+                      />
+                      <p className="text-[10px] text-faint">
+                        浏览器原生播放器预览；若音频超过 32 MB 只返回前段，无法完整播放。
+                      </p>
+                    </div>
+                  </div>
                 ) : isTextPath(selectedEntry.path) ? (
                   previewLoading ? (
                     <div className="space-y-2 animate-pulse">
@@ -937,16 +1484,55 @@ export function VpkContentPanel({
                     />
                   ) : preview ? (
                     <div className="space-y-2">
+                      {vcdSummary && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-faint">
+                          <span className="badge badge-accent">
+                            Choreo{vcdSummary.version ? ` v${vcdSummary.version}` : ""}
+                          </span>
+                          <span>{vcdSummary.actors} 个 actor</span>
+                          <span>·</span>
+                          <span>{vcdSummary.channels} 个 channel</span>
+                          <span>·</span>
+                          <span>{vcdSummary.events} 个事件</span>
+                          {vcdSummary.fps && (
+                            <>
+                              <span>·</span>
+                              <span>fps {vcdSummary.fps}</span>
+                            </>
+                          )}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-faint">
                         <span className="badge">{preview.encoding}</span>
                         <span>{preview.newline === "crlf" ? "CRLF" : "LF"}</span>
                         <span>·</span>
                         <span>{formatSize(preview.sizeBytes)}</span>
+                        {isNucPath(selectedEntry.path) && (
+                          <span
+                            className="badge badge-accent"
+                            title=".nuc 是 ICE 加密的 .nut 源码，预览时自动解密"
+                          >
+                            已解密 · 只读
+                          </span>
+                        )}
                         {preview.truncated && <span className="badge badge-warn">仅预览开头</span>}
                       </div>
-                      <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-[7px] border border-line bg-[var(--card-bg-soft)] p-3 font-mono text-[11px] leading-relaxed text-dim">
-                        {preview.content}
-                      </pre>
+                      {previewHighlighted ? (
+                        /* 有语法定义的文件（.nut/.nuc/.res/.bat…）：复用代码编辑器只读展示并高亮，不提供编辑 */
+                        <CodeEditor
+                          value={preview.content}
+                          onChange={() => undefined}
+                          language={previewLanguage?.id ?? "plaintext"}
+                          height="min(52vh, 460px)"
+                          readOnly
+                          ariaLabel={`${previewPath} 只读预览`}
+                          badge={previewBadge}
+                        />
+                      ) : (
+                        <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-[7px] border border-line bg-[var(--card-bg-soft)] p-3 font-mono text-[11px] leading-relaxed text-dim">
+                          {preview.content}
+                        </pre>
+                      )}
                     </div>
                   ) : (
                     <EmptyState icon="code" title="文本内容为空" />
@@ -1020,7 +1606,11 @@ export function VpkContentPanel({
       {editPath && (
         <CodeEditorDialog
           title={`编辑 ${baseName(editPath)}`}
-          subtitle="保存只写入编辑工作区 · 点顶部“保存到 VPK”才会重建原文件"
+          subtitle={
+            isNucPath(editPath)
+              ? "明文编辑 · 保存时按原密钥重新加密为 .nuc 写入工作区 · 点顶部“保存到 VPK”才会重建原文件"
+              : "保存只写入编辑工作区 · 点顶部“保存到 VPK”才会重建原文件"
+          }
           path={editPath}
           language={getCodeLanguageForPath(editPath).id}
           height="min(52vh, 520px)"

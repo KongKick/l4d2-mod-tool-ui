@@ -370,6 +370,63 @@ export interface VpkEditFile {
   dirtyCount: number;
 }
 
+/** .vtf 贴图预览：元信息 + 最高分辨率 mipmap 解码后的 PNG（base64） */
+export interface VpkVtfPreview {
+  path: string;
+  width: number;
+  height: number;
+  formatCode: number;
+  formatName: string;
+  mipmapCount: number;
+  frames: number;
+  flags: number;
+  /** 是否成功解码；false 时 imageBase64 为 null 且 reason 说明原因 */
+  decodable: boolean;
+  reason: string | null;
+  imageBase64: string | null;
+}
+
+/** .pcf 粒子文件只读结构预览：属性键值对 */
+export interface VpkPcfProperty {
+  name: string;
+  value: string;
+}
+
+/** .pcf 粒子组件（渲染器 / 初始化器 / 操作符 / 发射器 / 子粒子等） */
+export interface VpkPcfComponent {
+  name: string;
+  type: string;
+  functionName: string;
+  properties: VpkPcfProperty[];
+}
+
+/** .pcf 粒子系统定义 */
+export interface VpkPcfSystem {
+  name: string;
+  type: string;
+  material: string | null;
+  properties: VpkPcfProperty[];
+  renderers: VpkPcfComponent[];
+  initializers: VpkPcfComponent[];
+  operators: VpkPcfComponent[];
+  emitters: VpkPcfComponent[];
+  children: VpkPcfComponent[];
+  constraints: VpkPcfComponent[];
+  forces: VpkPcfComponent[];
+}
+
+/** .pcf 粒子文件预览结果 */
+export interface VpkPcfPreview {
+  path: string;
+  encodingVersion: number;
+  formatLabel: string;
+  elementCount: number;
+  systemCount: number;
+  decodable: boolean;
+  reason: string | null;
+  systems: VpkPcfSystem[];
+}
+
 /** 保存回 VPK 的结果 */
 export interface VpkCommitResult {
   fileName: string;
@@ -385,8 +442,36 @@ export function getVpkContent(fileName: string): Promise<VpkContent> {
 }
 
 /** 图片/二进制预览地址；img 直接使用，避免 JSON base64 膨胀 */
-export function getVpkFileUrl(fileName: string, path: string, maxBytes = 8 * 1024 * 1024): string {
+export function getVpkFileUrl(fileName: string, path: string, maxBytes = 32 * 1024 * 1024): string {
   return `${API_BASE}/api/v1/mods/vpk/file?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}&maxBytes=${maxBytes}`;
+}
+
+/** 读取 .vtf 贴图并解码为 PNG 预览 */
+export function getVpkVtfPreview(fileName: string, path: string): Promise<VpkVtfPreview> {
+  return apiGet<VpkVtfPreview>(
+    `/api/v1/mods/vpk/vtf?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的 .vtf 预览（工作区有替换时返回替换后的贴图） */
+export function getVpkEditVtfPreview(sessionId: string, path: string): Promise<VpkVtfPreview> {
+  return apiGet<VpkVtfPreview>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/vtf?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取 .pcf 粒子文件并返回只读结构预览 */
+export function getVpkPcfPreview(fileName: string, path: string): Promise<VpkPcfPreview> {
+  return apiGet<VpkPcfPreview>(
+    `/api/v1/mods/vpk/pcf?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的 .pcf 结构预览（工作区有替换时返回替换后的文件） */
+export function getVpkEditPcfPreview(sessionId: string, path: string): Promise<VpkPcfPreview> {
+  return apiGet<VpkPcfPreview>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/pcf?path=${encodeURIComponent(path)}`,
+  );
 }
 
 /** 读取文本预览；maxBytes 默认 256KB */
@@ -417,7 +502,7 @@ export function getVpkEditFileUrl(
   sessionId: string,
   path: string,
   version = 0,
-  maxBytes = 8 * 1024 * 1024,
+  maxBytes = 32 * 1024 * 1024,
 ): string {
   return `${API_BASE}/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}&maxBytes=${maxBytes}&v=${version}`;
 }
@@ -477,6 +562,26 @@ export function commitVpkEdit(sessionId: string): Promise<VpkCommitResult> {
 /** 放弃编辑会话并删除临时工作区 */
 export function cancelVpkEdit(sessionId: string): Promise<boolean> {
   return apiDelete<boolean>(`/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}`);
+}
+
+/**
+ * 把 VPK 内的 .nuc 脚本解密后另存为 .nut 源码文件，返回写入的绝对路径。
+ *
+ * @param targetPath 桌面端保存对话框选定的绝对路径，必须以 .nut 结尾
+ * @param sessionId  可选编辑会话 ID；工作区已有修改时导出修改后的版本
+ */
+export function exportVpkNut(
+  fileName: string,
+  path: string,
+  targetPath: string,
+  sessionId?: string,
+): Promise<string> {
+  return apiPost<string>("/api/v1/mods/vpk/export-nut", {
+    fileName,
+    path,
+    targetPath,
+    sessionId: sessionId ?? null,
+  });
 }
 
 /** 拉取 Mod 列表；排序由后端完成，前端只负责传字段与方向 */
@@ -777,7 +882,7 @@ const STEAM_IMAGE_HOSTS = new Set(["cdn.steamusercontent.com", "images.steamuser
 const ZHR_IMAGE_ACCELERATOR_SUFFIX = ".zhrradiantcos.top";
 
 /** 工坊图片代理的缓存版本号：图片处理逻辑变更时递增，避免浏览器继续用旧的失败响应 */
-const WORKSHOP_IMAGE_CACHE_REV = "2";
+const WORKSHOP_IMAGE_CACHE_REV = "3";
 
 /**
  * 把 Steam 图片和 ZHR 加速图片换成后端代理地址。
