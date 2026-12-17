@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type TransitionEvent,
+} from "react";
 import { getConflicts, type ConflictGroup, type ConflictResult } from "../api";
 import { Icon } from "./Icon";
 import { GlassButton } from "./GlassButton";
 import { ConflictFileTree } from "./ConflictFileTree";
 import { ConflictModsDialog } from "./ConflictModsDialog";
+import { ConflictFilePreviewDialog } from "./ConflictFilePreviewDialog";
 import { ConflictTextDialog } from "./ConflictTextDialog";
 import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
 import { cx } from "../lib/cx";
 import { writeClipboardText } from "../lib/clipboard";
 import { useActiveRefresh } from "../lib/useActiveRefresh";
-import { fileKind, isTextPreviewable } from "../lib/vpkFileKind";
+import { conflictOpenActionTitle, conflictPreviewKind, fileKind } from "../lib/vpkFileKind";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -53,6 +61,84 @@ const PREVIEW_COUNT = 2;
 /** 折叠行里预览几个 Mod：超出后出现「查看全部 Mod」入口 */
 const PREVIEW_MOD_COUNT = 3;
 
+/** 展开区收起过渡的兜底卸载时长：略长于 index.css 中 0.3s 的高度过渡，防止 transitionend 丢失 */
+const EXPAND_FALLBACK_MS = 360;
+
+/** 展开区状态：收起后不保留 DOM，过渡期间保留内容播放动画 */
+type ExpandStatus = "closed" | "entering" | "open" | "leaving";
+
+/**
+ * 冲突组详情展开区：0fr ↔ 1fr 高度过渡 + 内容淡入下滑，收起动画结束后再卸载内容。
+ *
+ * <p>只负责展开/收起的渐进过渡，不改变内容本身的滚动与交互；
+ * 快速连续点击时会在当前高度折返，不会闪回 0 高度或锁住下一次点击。
+ */
+function ExpandRegion({ open, children }: { open: boolean; children: ReactNode }) {
+  const [status, setStatus] = useState<ExpandStatus>(open ? "entering" : "closed");
+  const prevOpenRef = useRef(open);
+
+  // 跟随父级的展开状态切换：展开走 entering（下一帧再过渡到 open），收起走 leaving
+  useEffect(() => {
+    if (prevOpenRef.current === open) return;
+    prevOpenRef.current = open;
+    setStatus((previous) => {
+      if (open) {
+        // 收起途中重新展开：直接回到 open，从当前高度平滑折返
+        if (previous === "leaving") return "open";
+        if (previous === "closed") return "entering";
+        return previous;
+      }
+      if (previous === "open" || previous === "entering") return "leaving";
+      return previous;
+    });
+  }, [open]);
+
+  // 新展开时先以 0fr 渲染一帧，再切到 open，保证高度过渡从收起态开始
+  useEffect(() => {
+    if (status !== "entering") return;
+    let secondFrame = 0;
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => setStatus("open"));
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      cancelAnimationFrame(secondFrame);
+    };
+  }, [status]);
+
+  // 收起兜底：transitionend 未触发（或被中断）时也把内容卸载掉
+  useEffect(() => {
+    if (status !== "leaving") return;
+    const reduced = document.documentElement.dataset.motion === "reduced";
+    const timer = window.setTimeout(
+      () => setStatus("closed"),
+      reduced ? 0 : EXPAND_FALLBACK_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  const handleTransitionEnd = (event: TransitionEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.propertyName !== "grid-template-rows") return;
+    if (status === "leaving") setStatus("closed");
+  };
+
+  if (status === "closed") return null;
+  const expanded = status === "open";
+  return (
+    <div
+      className={cx("expand-region", expanded && "expand-region-open")}
+      onTransitionEnd={handleTransitionEnd}
+      aria-hidden={!expanded || undefined}
+      data-state={status}
+    >
+      <div className="expand-region-inner">
+        <div className="expand-region-content">{children}</div>
+      </div>
+    </div>
+  );
+}
+
 export function ConflictPanel({ onNotify, active = true }: Props) {
   const [result, setResult] = useState<ConflictResult | null>(null);
   const [running, setRunning] = useState(false);
@@ -63,8 +149,8 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   // 全部 Mod 弹窗：记录当前查看的冲突组
   const [modsGroup, setModsGroup] = useState<ConflictGroup | null>(null);
-  // 文本预览弹窗：记录冲突组与要打开的内部文件路径
-  const [textTarget, setTextTarget] = useState<{ group: ConflictGroup; file: string } | null>(null);
+  // 文件弹窗：文本走可编辑弹窗，其余格式走复用 VPK 浏览预览组件的只读预览弹窗
+  const [fileTarget, setFileTarget] = useState<{ group: ConflictGroup; file: string } | null>(null);
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -74,7 +160,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
       setExpanded(new Set());
       // 重新检测后旧分组已失效，关闭可能残留的弹窗
       setModsGroup(null);
-      setTextTarget(null);
+      setFileTarget(null);
     } catch (e) {
       onNotify("冲突检测失败：" + (e instanceof Error ? e.message : String(e)));
       setResult({ totalConflicts: 0, scannedVpks: 0, conflictGroups: [] });
@@ -221,19 +307,22 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
               <div
                 key={key}
                 className={cx(
-                  "overflow-hidden rounded-[var(--radius)] border border-l-[3px] border-line bg-[var(--card-bg-soft)]",
+                  "conflict-group overflow-hidden rounded-[var(--radius)] border border-l-[3px] border-line bg-[var(--card-bg-soft)]",
                   style.border,
                   open && "bg-[var(--card-bg)]",
                 )}
+                data-open={open ? "true" : "false"}
               >
                 {/* 行内拆成独立按钮：主区域展开文件，右侧单独查看全部 Mod，
                     避免 button 嵌套导致点击区域与键盘操作互相干扰。
                     悬停高亮放在整行容器上，保证覆盖主区域、按钮与箭头 */}
                 <div className="flex w-full items-center transition-colors hover:bg-[var(--card-bg)]">
                   <button
+                    type="button"
                     className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left"
                     onClick={() => toggle(key)}
                     title={open ? "收起文件列表" : "展开查看全部冲突文件"}
+                    aria-expanded={open}
                   >
                     <span className={cx("badge shrink-0", style.badge)}>
                       {SEVERITY_LABEL[group.severity] ?? group.severity}
@@ -299,16 +388,17 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                     onClick={() => toggle(key)}
                     title={open ? "收起文件列表" : "展开查看全部冲突文件"}
                     aria-label={open ? "收起文件列表" : "展开文件列表"}
+                    aria-expanded={open}
                   >
                     <Icon
                       name="chevron"
                       size={13}
-                      className={cx("transition-transform", open && "rotate-90")}
+                      className={cx("transition-transform duration-300", open && "rotate-90")}
                     />
                   </button>
                 </div>
 
-                {open && (
+                <ExpandRegion open={open}>
                   <div className="border-t border-line bg-[var(--inset)]">
                     {/* 展开区头部：总数 + 复制入口，长列表也能一眼看清规模 */}
                     <div className="flex flex-wrap items-center gap-2 border-b border-[color-mix(in_srgb,var(--border)_70%,transparent)] px-4 py-1.5">
@@ -331,7 +421,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                     {viewMode === "tree" ? (
                       <ConflictFileTree
                         files={group.files}
-                        onOpenFile={(file) => setTextTarget({ group, file })}
+                        onOpenFile={(file) => setFileTarget({ group, file })}
                       />
                     ) : (
                       <ol className="max-h-[320px] overflow-auto px-4 py-1">
@@ -354,18 +444,20 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                               <span className="min-w-0 flex-1 font-mono text-[11px] leading-[1.6] break-all text-dim">
                                 {file}
                               </span>
-                              {isTextPreviewable(file) && (
-                                <GlassButton
-                                  size="xs"
-                                  variant="ghost"
-                                  className="conflict-open-action shrink-0 self-center"
-                                  title="只读预览该文本文件在各 Mod 中的内容"
-                                  onClick={() => setTextTarget({ group, file })}
-                                >
-                                  <Icon name="code" size={10} />
-                                  打开
-                                </GlassButton>
-                              )}
+                              {/* 所有文件都可打开：文本可编辑保存，模型/贴图/音频等复用 VPK 浏览页的预览能力 */}
+                              <GlassButton
+                                size="xs"
+                                variant="ghost"
+                                className="conflict-open-action shrink-0 self-center"
+                                title={conflictOpenActionTitle(file)}
+                                onClick={() => setFileTarget({ group, file })}
+                              >
+                                <Icon
+                                  name={conflictPreviewKind(file) === "text" ? "code" : "box"}
+                                  size={10}
+                                />
+                                打开
+                              </GlassButton>
                             </li>
                           );
                         })}
@@ -377,21 +469,30 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                       </p>
                     )}
                   </div>
-                )}
+                </ExpandRegion>
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* 文本预览弹窗：左侧切换冲突组内的 Mod，右侧复用只读 CodeEditor */}
-      {textTarget && (
-        <ConflictTextDialog
-          group={textTarget.group}
-          file={textTarget.file}
-          onClose={() => setTextTarget(null)}
-        />
-      )}
+      {/* 文件弹窗：左侧切换冲突组内的 Mod；文本复用可编辑 CodeEditor，其他格式复用 VPK 预览组件 */}
+      {fileTarget &&
+        (conflictPreviewKind(fileTarget.file) === "text" ? (
+          <ConflictTextDialog
+            group={fileTarget.group}
+            file={fileTarget.file}
+            onClose={() => setFileTarget(null)}
+            onNotify={onNotify}
+          />
+        ) : (
+          <ConflictFilePreviewDialog
+            group={fileTarget.group}
+            file={fileTarget.file}
+            onClose={() => setFileTarget(null)}
+            onNotify={onNotify}
+          />
+        ))}
 
       {/* 全部 Mod 弹窗：折叠行只预览 3 个，这里展示该冲突组涉及的全部 VPK */}
       {modsGroup && (

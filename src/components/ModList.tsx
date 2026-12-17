@@ -32,6 +32,7 @@ import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { MultiTagSelect } from "./MultiTagSelect";
 import { ParseFailDialog } from "./ParseFailDialog";
 import { RowMoreMenu } from "./RowMoreMenu";
+import { WeaponModelPreviewDialog } from "./WeaponModelPreviewDialog";
 import {
   CheckBox,
   ConfirmDialog,
@@ -169,6 +170,8 @@ export function ModList({
   const [saving, setSaving] = useState(false);
   // 详情弹窗只展示概览；VPK 浏览已拆成独立页面
   const [detailFile, setDetailFile] = useState<string | null>(null);
+  // 枪皮模型预览弹窗目标；复用 VPK 模型接口，只读展示枪械模型
+  const [weaponPreview, setWeaponPreview] = useState<ModInfo | null>(null);
   // 加载顺序弹窗
   const [loadOrderOpen, setLoadOrderOpen] = useState(false);
   const [loadOrderFocus, setLoadOrderFocus] = useState<string | null>(null);
@@ -736,6 +739,7 @@ export function ModList({
   function runModAction(id: string, mod: ModInfo) {
     if (id === "detail") setDetailFile(mod.fileName);
     else if (id === "content") onOpenVpk(mod.fileName, mod.title);
+    else if (id === "weaponPreview") setWeaponPreview(mod);
     else if (id === "copyTitle") void copyModTitle(mod);
     else if (id === "copyFileName") void copyFileName(mod);
     else if (id === "toggle") void toggle(mod);
@@ -829,6 +833,7 @@ export function ModList({
     const entries: ContextMenuEntry[] = [
       { id: "detail", label: "详情", icon: "info" },
       { id: "content", label: "浏览内容", icon: "folder" },
+      { id: "weaponPreview", label: "预览枪皮模型", icon: "box" },
       { id: "copyTitle", label: "复制 Mod 名称", icon: "copy" },
       { id: "copyFileName", label: "复制文件名", icon: "copy" },
       "divider",
@@ -1847,6 +1852,7 @@ export function ModList({
           items={[
             { id: "detail", label: "详情", icon: "info" },
             { id: "content", label: "浏览内容", icon: "folder" },
+            { id: "weaponPreview", label: "预览枪皮模型", icon: "box" },
             // 工坊行补充原项目的两个入口：跳转页面与复制工坊 ID
             ...(rowMenu.mod.location === "workshop"
               ? [
@@ -2073,6 +2079,24 @@ export function ModList({
             标签保存在本地数据库（SQLite mod_tag / mod_tag_secondary），不会修改文件名；清除后恢复自动识别。
           </p>
         </Modal>
+      )}
+
+      {weaponPreview && (
+        <WeaponModelPreviewDialog
+          key={weaponPreview.fileName}
+          fileName={weaponPreview.fileName}
+          title={weaponPreview.title}
+          onClose={() => setWeaponPreview(null)}
+          onOpenVpk={
+            onOpenVpk
+              ? () => {
+                  const mod = weaponPreview;
+                  setWeaponPreview(null);
+                  onOpenVpk(mod.fileName, mod.title);
+                }
+              : undefined
+          }
+        />
       )}
 
       {detailFile && (

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { GameDirHistoryEntry } from "../api";
 import { Icon } from "./Icon";
@@ -80,7 +80,8 @@ export function GameDirQuickSwitch({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  // pos 记录浮层定位与展开方向；openUp 决定缩放原点在底部还是顶部
+  const [pos, setPos] = useState<{ left: number; top: number; openUp: boolean } | null>(null);
   const [selectingPath, setSelectingPath] = useState<string | null>(null);
 
   const recent = [...entries]
@@ -100,7 +101,11 @@ export function GameDirQuickSwitch({
     );
     const below = rect.bottom + 6;
     const openUp = window.innerHeight - below < height + EDGE_GAP;
-    setPos({ left, top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below });
+    setPos({
+      left,
+      top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below,
+      openUp,
+    });
   }, [open, recent.length]);
 
   // 点击外部 / Esc / 任意滚动 / 缩放都关闭
@@ -159,10 +164,13 @@ export function GameDirQuickSwitch({
         aria-expanded={open}
         title={currentPath ?? label}
         className={cx(
-          "flex h-[30px] max-w-[320px] shrink-0 items-center gap-2 rounded-full border border-line bg-[var(--card-bg-soft)] px-3 text-[11.5px] text-dim transition-colors",
+          "flex h-[30px] max-w-[320px] shrink-0 items-center gap-2 rounded-full border px-3 text-[11.5px] transition-colors duration-200",
+          open
+            ? "border-[color-mix(in_srgb,var(--accent)_38%,transparent)] bg-[var(--card-bg)] text-ink"
+            : "border-line bg-[var(--card-bg-soft)] text-dim",
           disabled
             ? "cursor-default opacity-60"
-            : "hover:border-[color-mix(in_srgb,var(--accent)_32%,transparent)] hover:text-ink",
+            : !open && "hover:border-[color-mix(in_srgb,var(--accent)_32%,transparent)] hover:text-ink",
         )}
       >
         <Icon name="folder" size={13} className="shrink-0 text-faint" />
@@ -172,23 +180,25 @@ export function GameDirQuickSwitch({
         <Icon
           name="chevron"
           size={11}
-          className={cx("shrink-0 opacity-65 transition-transform", open && "rotate-90")}
+          className={cx("shrink-0 opacity-65 transition-transform duration-200", open && "rotate-90")}
         />
       </button>
 
-      {open &&
-        createPortal(
-          <div
-            ref={panelRef}
-            role="listbox"
-            aria-label="最近游戏目录"
-            className="glass-float fixed z-[46] flex max-h-[420px] w-[460px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[12px] p-1.5"
-            style={{
-              left: pos?.left ?? 0,
-              top: pos?.top ?? 0,
-              visibility: pos ? "visible" : "hidden",
-            }}
-          >
+      {/* 浮层常驻挂载，由 data-open 驱动 CSS 过渡，收起时也能完整播放淡出缩放 */}
+      {createPortal(
+        <div
+          ref={panelRef}
+          role="listbox"
+          aria-label="最近游戏目录"
+          aria-hidden={!open || undefined}
+          data-open={open ? "true" : "false"}
+          data-placement={pos?.openUp ? "up" : "down"}
+          className="game-dir-panel glass-float fixed z-[46] flex max-h-[420px] w-[460px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[12px] p-1.5"
+          style={{
+            left: pos?.left ?? 0,
+            top: pos?.top ?? 0,
+          }}
+        >
             <div className="flex shrink-0 items-center justify-between gap-2 px-2 pt-1 pb-1.5">
               <span className="text-[10px] font-semibold tracking-[0.08em] text-faint uppercase">
                 最近游戏目录
@@ -210,7 +220,7 @@ export function GameDirQuickSwitch({
                   </p>
                 </div>
               ) : (
-                recent.map((entry) => {
+                recent.map((entry, index) => {
                   const isCurrent = normalizePath(entry.path) === current;
                   const isSelecting = selectingPath === entry.path;
                   return (
@@ -228,8 +238,9 @@ export function GameDirQuickSwitch({
                         void choose(entry.path);
                       }}
                       title={entry.path}
+                      style={{ "--dir-delay": `${Math.min(index * 18, 110)}ms` } as CSSProperties}
                       className={cx(
-                        "flex w-full items-start gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors",
+                        "game-dir-item flex w-full items-start gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors",
                         isCurrent
                           ? "bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-ink"
                           : "text-dim hover:bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] hover:text-ink",

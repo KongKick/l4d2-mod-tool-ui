@@ -9,12 +9,12 @@ import { useMemo, useState } from "react";
 import { Icon } from "./Icon";
 import { cx } from "../lib/cx";
 import { buildPathTree, countFiles, type PathNode } from "../lib/pathTree";
-import { fileKind, isTextPreviewable } from "../lib/vpkFileKind";
+import { conflictOpenActionTitle, fileKind } from "../lib/vpkFileKind";
 
 interface Props {
   /** 该组全部冲突文件路径 */
   files: string[];
-  /** 文本预览入口；不传则不显示「打开」 */
+  /** 文件打开入口（文本可编辑，其他格式预览/替换）；不传则不显示「打开」 */
   onOpenFile?: (file: string) => void;
 }
 
@@ -110,11 +110,11 @@ function TreeItem({
             <span className="min-w-0 flex-1 truncate text-dim" title={node.file ?? node.name}>
               {node.name}
             </span>
-            {onOpenFile && isTextPreviewable(node.file ?? node.name) && (
+            {onOpenFile && (
               <button
                 type="button"
                 className="ml-auto shrink-0 rounded-[6px] border border-line px-1.5 py-0.5 text-[9.5px] leading-[1.3] text-dim transition-colors hover:border-[color-mix(in_srgb,var(--accent)_55%,transparent)] hover:text-ink"
-                title="只读预览该文本文件在各 Mod 中的内容"
+                title={conflictOpenActionTitle(node.file ?? node.name)}
                 onClick={(event) => {
                   event.stopPropagation();
                   onOpenFile(node.file ?? node.name);

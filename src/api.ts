@@ -427,6 +427,149 @@ export interface VpkPcfPreview {
   systems: VpkPcfSystem[];
 }
 
+/** .bsp 地图 worldspawn / 实体键值属性 */
+export interface VpkBspProperty {
+  name: string;
+  value: string;
+}
+
+/** .bsp 地图实体类型统计 */
+export interface VpkBspClassCount {
+  className: string;
+  count: number;
+}
+
+/** .bsp 地图实体详情 */
+export interface VpkBspEntity {
+  className: string;
+  targetName: string;
+  origin: string;
+  properties: VpkBspProperty[];
+}
+
+/** .bsp 地图引用的材质/贴图 */
+export interface VpkBspTexture {
+  name: string;
+  width: number;
+  height: number;
+}
+
+/** .bsp 地图世界模型包围盒 */
+export interface VpkBspBounds {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/** .bsp 非空 lump 概览 */
+export interface VpkBspLump {
+  index: number;
+  name: string;
+  offset: number;
+  length: number;
+  version: number;
+}
+
+/** .bsp 地图文件只读结构预览 */
+export interface VpkBspPreview {
+  path: string;
+  fileSize: number;
+  formatVersion: number;
+  decodable: boolean;
+  reason: string | null;
+  entityCount: number;
+  entityClassCount: number;
+  textureTotalCount: number;
+  texturesTruncated: boolean;
+  entityListTruncated: boolean;
+  planeCount: number;
+  vertexCount: number;
+  faceCount: number;
+  modelCount: number;
+  brushCount: number;
+  leafCount: number;
+  nodeCount: number;
+  areaCount: number;
+  cubemapCount: number;
+  overlayCount: number;
+  bounds: VpkBspBounds | null;
+  mapProperties: VpkBspProperty[];
+  entityClasses: VpkBspClassCount[];
+  entities: VpkBspEntity[];
+  textures: VpkBspTexture[];
+  lumps: VpkBspLump[];
+}
+
+/** .nav 导航网格包围盒 */
+export interface VpkNavBounds {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/** .nav 单个导航区域摘要 */
+export interface VpkNavArea {
+  id: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  z: number;
+  attributes: number;
+  spawnFlags: number;
+  connectionCount: number;
+  connectionMask: number;
+  hidingSpotCount: number;
+  placeId: number;
+}
+
+/** .nav 梯子摘要 */
+export interface VpkNavLadder {
+  id: number;
+  width: number;
+  length: number;
+  topX: number;
+  topY: number;
+  topZ: number;
+  bottomX: number;
+  bottomY: number;
+  bottomZ: number;
+  direction: number;
+  topForwardArea: number;
+  topLeftArea: number;
+  topRightArea: number;
+  topBehindArea: number;
+  bottomArea: number;
+}
+
+/** .nav 导航网格文件只读预览 */
+export interface VpkNavPreview {
+  path: string;
+  fileSize: number;
+  formatVersion: number;
+  subVersion: number;
+  decodable: boolean;
+  reason: string | null;
+  analyzed: boolean;
+  navName: string | null;
+  places: string[];
+  areaCount: number;
+  ladderCount: number;
+  hidingSpotCount: number;
+  connectionCount: number;
+  isolatedAreaCount: number;
+  areasTruncated: boolean;
+  bounds: VpkNavBounds | null;
+  areas: VpkNavArea[];
+  ladders: VpkNavLadder[];
+}
+
 /** 保存回 VPK 的结果 */
 export interface VpkCommitResult {
   fileName: string;
@@ -472,6 +615,239 @@ export function getVpkEditPcfPreview(sessionId: string, path: string): Promise<V
   return apiGet<VpkPcfPreview>(
     `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/pcf?path=${encodeURIComponent(path)}`,
   );
+}
+
+/** 读取 .bsp 地图文件并返回只读结构预览 */
+export function getVpkBspPreview(fileName: string, path: string): Promise<VpkBspPreview> {
+  return apiGet<VpkBspPreview>(
+    `/api/v1/mods/vpk/bsp?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的 .bsp 结构预览（工作区有替换时返回替换后的文件） */
+export function getVpkEditBspPreview(sessionId: string, path: string): Promise<VpkBspPreview> {
+  return apiGet<VpkBspPreview>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/bsp?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取 .nav 导航网格文件并返回只读预览 */
+export function getVpkNavPreview(fileName: string, path: string): Promise<VpkNavPreview> {
+  return apiGet<VpkNavPreview>(
+    `/api/v1/mods/vpk/nav?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的 .nav 预览（工作区有替换时返回替换后的文件） */
+export function getVpkEditNavPreview(sessionId: string, path: string): Promise<VpkNavPreview> {
+  return apiGet<VpkNavPreview>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/nav?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 模型骨骼（绑定姿势的世界坐标，Source 坐标系：X 前 / Y 左 / Z 上） */
+export interface VpkModelBone {
+  index: number;
+  name: string;
+  /** 父骨骼下标；-1 表示根骨骼 */
+  parent: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** 模型网格在二进制网格数据中的位置 */
+export interface VpkModelMesh {
+  bodypartIndex: number;
+  modelIndex: number;
+  meshIndex: number;
+  /** 材质下标，对应 VpkModelPreview.materials */
+  materialIndex: number;
+  materialName: string;
+  /** 顶点在二进制数据中的起始下标（单位：顶点） */
+  vertexOffset: number;
+  vertexCount: number;
+  /** 索引在二进制数据中的起始下标（单位：索引） */
+  indexOffset: number;
+  indexCount: number;
+  triangleCount: number;
+}
+
+/** 模型部件：Body 部件与模型变体的组合 */
+export interface VpkModelPart {
+  bodypartIndex: number;
+  bodypartName: string;
+  modelIndex: number;
+  modelName: string;
+  vertexCount: number;
+  triangleCount: number;
+  meshes: VpkModelMesh[];
+}
+
+/** 模型材质：MDL 贴图槽位与 .vmt/.vtf 查找结果 */
+export interface VpkModelMaterial {
+  index: number;
+  name: string;
+  vmtPath: string | null;
+  texturePath: string | null;
+  /** ready / vmt-missing / vtf-missing */
+  status: "ready" | "vmt-missing" | "vtf-missing" | string;
+  /** 基础贴图所在位置（如“当前 VPK”“addons/xxx.vpk”）；贴图找不到时为 null */
+  textureSource: string | null;
+  tintR: number;
+  tintG: number;
+  tintB: number;
+  translucent: boolean;
+  alphaTest: boolean;
+}
+
+/** .mdl / .vvd / .vtx 三件套的只读预览元信息（LOD0） */
+export interface VpkModelPreview {
+  decodable: boolean;
+  reason: string | null;
+  path: string;
+  mdlPath: string;
+  vvdPath: string | null;
+  vtxPath: string | null;
+  phyPath: string | null;
+  mdlSize: number;
+  formatVersion: number;
+  checksum: number;
+  modelName: string;
+  flags: number;
+  warnings: string[];
+  vertexCount: number;
+  triangleCount: number;
+  skippedTriangleCount: number;
+  boneCount: number;
+  bones: VpkModelBone[];
+  parts: VpkModelPart[];
+  materials: VpkModelMaterial[];
+  sequenceCount: number;
+  sequences: string[];
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/** .phy 物理碰撞体摘要 */
+export interface VpkPhySolid {
+  index: number;
+  name: string;
+  dataLength: number;
+  mass: number;
+  surfaceProp: string;
+  damping: number;
+  rotDamping: number;
+  inertia: number;
+  volume: number;
+}
+
+/** .phy 物理碰撞文件只读信息（文件头 + 碰撞体参数 + 编辑参数） */
+export interface VpkPhyInfo {
+  path: string;
+  fileSize: number;
+  headerSize: number;
+  id: number;
+  solidCount: number;
+  checksum: number;
+  decodable: boolean;
+  reason: string | null;
+  totalMass: number;
+  rootName: string | null;
+  solids: VpkPhySolid[];
+}
+
+/** 读取模型三件套元信息与 LOD0 网格布局 */
+export function getVpkModelPreview(fileName: string, path: string): Promise<VpkModelPreview> {
+  return apiGet<VpkModelPreview>(
+    `/api/v1/mods/vpk/model?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的模型预览（工作区有替换时优先替换后的版本） */
+export function getVpkEditModelPreview(sessionId: string, path: string): Promise<VpkModelPreview> {
+  return apiGet<VpkModelPreview>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/model?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 模型网格二进制数据地址（L4MM 格式：44 字节头 + 顶点 + uint32 索引） */
+export function getVpkModelMeshUrl(fileName: string, path: string): string {
+  return `${API_BASE}/api/v1/mods/vpk/model/mesh?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`;
+}
+
+/** 编辑会话中的模型网格二进制数据地址 */
+export function getVpkEditModelMeshUrl(sessionId: string, path: string): string {
+  return `${API_BASE}/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/model/mesh?path=${encodeURIComponent(path)}`;
+}
+
+/** 拉取模型网格二进制；后端返回 JSON 错误体时转成 ApiError */
+export async function fetchVpkModelMesh(url: string): Promise<ArrayBuffer> {
+  const res = await fetch(url);
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!res.ok || !contentType.includes("application/octet-stream")) {
+    let info = `读取模型网格失败（HTTP ${res.status}）`;
+    try {
+      const parsed = (await res.json()) as ApiResult<unknown>;
+      if (parsed.info) info = parsed.info;
+    } catch {
+      // 非 JSON 错误体时沿用上面的通用提示
+    }
+    throw new ApiError(info);
+  }
+  return res.arrayBuffer();
+}
+
+/** 读取模型材质引用的贴图（非 VPK 条目，由后端跨 VPK 查找并解码为 PNG） */
+export function getVpkModelTexture(fileName: string, path: string): Promise<VpkVtfPreview> {
+  return apiGet<VpkVtfPreview>(
+    `/api/v1/mods/vpk/model/texture?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的模型贴图 */
+export function getVpkEditModelTexture(sessionId: string, path: string): Promise<VpkVtfPreview> {
+  return apiGet<VpkVtfPreview>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/model/texture?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取 .phy 物理碰撞文件信息 */
+export function getVpkPhyInfo(fileName: string, path: string): Promise<VpkPhyInfo> {
+  return apiGet<VpkPhyInfo>(
+    `/api/v1/mods/vpk/phy?fileName=${encodeURIComponent(fileName)}&path=${encodeURIComponent(path)}`,
+  );
+}
+
+/** 读取编辑会话中的 .phy 信息（工作区有替换时优先替换后的版本） */
+export function getVpkEditPhyInfo(sessionId: string, path: string): Promise<VpkPhyInfo> {
+  return apiGet<VpkPhyInfo>(
+    `/api/v1/mods/vpk/edit-session/${encodeURIComponent(sessionId)}/phy?path=${encodeURIComponent(path)}`,
+  );
+}
+
+/**
+ * 把模型（LOD0 · 绑定姿势）导出为 OBJ 文本文件，返回写入的绝对路径。
+ *
+ * @param targetPath 桌面端保存对话框选定的绝对路径，必须以 .obj 结尾
+ * @param sessionId  可选编辑会话 ID；工作区有修改时导出修改后的版本
+ */
+export function exportVpkObj(
+  fileName: string,
+  path: string,
+  targetPath: string,
+  sessionId?: string,
+): Promise<string> {
+  return apiPost<string>("/api/v1/mods/vpk/export-obj", {
+    fileName,
+    path,
+    targetPath,
+    sessionId: sessionId ?? null,
+  });
 }
 
 /** 读取文本预览；maxBytes 默认 256KB */
@@ -1214,7 +1590,12 @@ export interface ConflictTextPreview {
   /** VPK 内实际条目路径（保留原始大小写） */
   filePath: string;
   content: string;
+  /** 编码展示名，如 UTF-8 / UTF-8 BOM / GB18030 */
   encoding: string;
+  /** 保存回写使用的编码标识：utf-8 / utf-8-bom / utf-16le / utf-16be / gb18030 */
+  encodingId?: string;
+  /** 原始换行方式：crlf / lf */
+  newline?: "crlf" | "lf" | string;
   sizeBytes: number;
   lineCount: number;
 }
@@ -1229,6 +1610,148 @@ export function getConflictTextPreview(
   filePath: string,
 ): Promise<ConflictTextPreview> {
   return apiPost<ConflictTextPreview>("/api/v1/conflicts/text-preview", { vpkPath, filePath });
+}
+
+/**
+ * 把编辑后的文本写回某个 Mod（VPK）中的冲突文件。
+ *
+ * <p>后端按传入的编码与换行写回后立即重建 VPK，并在同目录生成 .bak 备份；
+ * 返回重建结果（含备份路径）。失败时原 VPK 保持不变。
+ */
+export function saveConflictText(
+  vpkPath: string,
+  filePath: string,
+  content: string,
+  encoding: string,
+  newline: string,
+): Promise<VpkCommitResult> {
+  return apiPost<VpkCommitResult>("/api/v1/conflicts/text-save", {
+    vpkPath,
+    filePath,
+    content,
+    encoding,
+    newline,
+  });
+}
+
+/** 冲突文件在某个 Mod（VPK）中的条目基础信息 */
+export interface ConflictFileInfo {
+  vpkName: string;
+  vpkPath: string;
+  /** VPK 内实际条目路径（保留原始大小写） */
+  filePath: string;
+  sizeBytes: number;
+  /** 位于外部卷时当前不支持直接预览/替换 */
+  external: boolean;
+}
+
+/** 拼接冲突文件预览接口查询串（vpkPath 精确定位到冲突组里的某个 Mod） */
+function conflictFileQuery(vpkPath: string, filePath: string): string {
+  return `vpkPath=${encodeURIComponent(vpkPath)}&filePath=${encodeURIComponent(filePath)}`;
+}
+
+/** 读取指定 Mod 中冲突条目的基础信息 */
+export function getConflictFileInfo(vpkPath: string, filePath: string): Promise<ConflictFileInfo> {
+  return apiGet<ConflictFileInfo>(`/api/v1/conflicts/file-info?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/** 冲突文件原始字节地址（图片/音频直接用标签加载，避免 base64 膨胀） */
+export function getConflictFileUrl(
+  vpkPath: string,
+  filePath: string,
+  version = 0,
+  maxBytes = 32 * 1024 * 1024,
+): string {
+  return `${API_BASE}/api/v1/conflicts/file?${conflictFileQuery(vpkPath, filePath)}&maxBytes=${maxBytes}&v=${version}`;
+}
+
+/** 读取冲突文件 .vtf 贴图并解码为 PNG 预览 */
+export function getConflictVtfPreview(vpkPath: string, filePath: string): Promise<VpkVtfPreview> {
+  return apiGet<VpkVtfPreview>(`/api/v1/conflicts/vtf?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/** 读取冲突文件 .pcf 粒子结构预览 */
+export function getConflictPcfPreview(vpkPath: string, filePath: string): Promise<VpkPcfPreview> {
+  return apiGet<VpkPcfPreview>(`/api/v1/conflicts/pcf?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/** 读取冲突文件 .bsp 地图结构预览 */
+export function getConflictBspPreview(vpkPath: string, filePath: string): Promise<VpkBspPreview> {
+  return apiGet<VpkBspPreview>(`/api/v1/conflicts/bsp?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/** 读取冲突文件 .nav 导航网格预览 */
+export function getConflictNavPreview(vpkPath: string, filePath: string): Promise<VpkNavPreview> {
+  return apiGet<VpkNavPreview>(`/api/v1/conflicts/nav?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/** 读取冲突文件模型（.mdl/.vvd/.vtx）预览元信息 */
+export function getConflictModelPreview(vpkPath: string, filePath: string): Promise<VpkModelPreview> {
+  return apiGet<VpkModelPreview>(`/api/v1/conflicts/model?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/** 冲突文件模型网格二进制地址（L4MM 格式） */
+export function getConflictModelMeshUrl(vpkPath: string, filePath: string): string {
+  return `${API_BASE}/api/v1/conflicts/model/mesh?${conflictFileQuery(vpkPath, filePath)}`;
+}
+
+/** 读取冲突文件模型材质引用的贴图 */
+export function getConflictModelTexture(vpkPath: string, texturePath: string): Promise<VpkVtfPreview> {
+  return apiGet<VpkVtfPreview>(`/api/v1/conflicts/model/texture?${conflictFileQuery(vpkPath, texturePath)}`);
+}
+
+/** 读取冲突文件 .phy 物理碰撞信息 */
+export function getConflictPhyInfo(vpkPath: string, filePath: string): Promise<VpkPhyInfo> {
+  return apiGet<VpkPhyInfo>(`/api/v1/conflicts/phy?${conflictFileQuery(vpkPath, filePath)}`);
+}
+
+/**
+ * 用本地文件替换指定 Mod 中的冲突条目并立即保存回 VPK。
+ *
+ * <p>后端复用 VPK 编辑会话的备份与原子替换流程，只改写传入 vpkPath 对应的 VPK。
+ */
+export async function replaceConflictFile(
+  vpkPath: string,
+  filePath: string,
+  file: File,
+): Promise<VpkCommitResult> {
+  const form = new FormData();
+  form.append("file", file, file.name || "replacement.bin");
+  const res = await fetch(
+    `${API_BASE}/api/v1/conflicts/file-replace?${conflictFileQuery(vpkPath, filePath)}`,
+    { method: "POST", body: form },
+  );
+  const text = await res.text();
+  let result: ApiResult<VpkCommitResult> | null = null;
+  try {
+    result = JSON.parse(text) as ApiResult<VpkCommitResult>;
+  } catch {
+    result = null;
+  }
+  if (!res.ok) {
+    throw new ApiError(result?.info || `替换失败（HTTP ${res.status}）`);
+  }
+  if (!result) throw new ApiError("替换响应格式异常");
+  if (result.code !== "0000") throw new ApiError(result.info);
+  return result.data as VpkCommitResult;
+}
+
+/** 把冲突文件中的 .nuc 解密后导出为 .nut 源码文件 */
+export function exportConflictNut(
+  vpkPath: string,
+  filePath: string,
+  targetPath: string,
+): Promise<string> {
+  return apiPost<string>("/api/v1/conflicts/export-nut", { vpkPath, filePath, targetPath });
+}
+
+/** 把冲突文件中的模型导出为 OBJ 文件 */
+export function exportConflictObj(
+  vpkPath: string,
+  filePath: string,
+  targetPath: string,
+): Promise<string> {
+  return apiPost<string>("/api/v1/conflicts/export-obj", { vpkPath, filePath, targetPath });
 }
 
 // ==================== 创意工坊 ====================

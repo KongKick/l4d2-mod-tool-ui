@@ -109,33 +109,94 @@ export function fileKind(path: string, fallback = false): FileKind | null {
 }
 
 /**
- * 可以在冲突页「打开」预览的文本类扩展名。
- *
- * <p>只列出 Valve 资源里确定按纯文本存储的后缀：脚本、配置与 KeyValues
- * （.txt/.cfg/.nut/.vmt/.res 等）。模型、贴图、音频不在此列，避免给二进制文件
- * 提供必然失败的入口。
+ * 冲突页「打开」可按文本编辑的扩展名，与 VPK 浏览页 TEXT_EXTENSIONS 保持同口径：
+ * 脚本、配置与 KeyValues（.txt/.cfg/.nut/.nuc/.vcd/.res 等）。
  */
 const TEXT_EXTENSIONS = new Set([
   "txt",
   "cfg",
-  "ini",
-  "nut",
-  "vscript",
-  "vdf",
   "res",
   "vmt",
-  "lst",
+  "nut",
+  "nuc",
   "json",
+  "vdf",
+  "lst",
+  "ini",
   "xml",
-  "md",
+  "lua",
+  "vscript",
   "yaml",
   "yml",
-  "lua",
+  "js",
+  "css",
+  "html",
+  "md",
+  "bat",
+  "script",
+  "rad",
+  "ent",
+  "fgd",
+  "vcd",
 ]);
 
-/** 判断冲突文件是否值得提供文本预览入口 */
-export function isTextPreviewable(path: string): boolean {
+const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "bmp"]);
+const AUDIO_EXTENSIONS = new Set(["wav", "mp3", "ogg"]);
+const VTF_EXTENSIONS = new Set(["vtf"]);
+const PCF_EXTENSIONS = new Set(["pcf"]);
+const BSP_EXTENSIONS = new Set(["bsp"]);
+const NAV_EXTENSIONS = new Set(["nav"]);
+const MODEL_EXTENSIONS = new Set(["mdl", "vvd", "vtx"]);
+const PHY_EXTENSIONS = new Set(["phy"]);
+
+/** 冲突页单文件打开后的预览类型（与 VPK 浏览页支持的格式一致） */
+export type ConflictPreviewKind =
+  | "text"
+  | "image"
+  | "audio"
+  | "vtf"
+  | "pcf"
+  | "bsp"
+  | "nav"
+  | "model"
+  | "phy"
+  | "binary";
+
+/** 取小写扩展名；无扩展名返回空串 */
+export function extensionOf(path: string): string {
   const index = path.lastIndexOf(".");
-  if (index < 0) return false;
-  return TEXT_EXTENSIONS.has(path.slice(index + 1).toLowerCase());
+  return index < 0 ? "" : path.slice(index + 1).toLowerCase();
+}
+
+/** 判断冲突文件是否可按文本编辑并保存 */
+export function isTextPreviewable(path: string): boolean {
+  return TEXT_EXTENSIONS.has(extensionOf(path));
+}
+
+/**
+ * 判定冲突文件的预览类型。
+ *
+ * <p>文本类走可编辑弹窗；其余格式走只读预览弹窗（模型支持 OBJ 导出）；
+ * 未登记或二进制的类型返回 binary，弹窗里只展示体积与替换入口。
+ */
+export function conflictPreviewKind(path: string): ConflictPreviewKind {
+  const ext = extensionOf(path);
+  if (TEXT_EXTENSIONS.has(ext)) return "text";
+  if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (AUDIO_EXTENSIONS.has(ext)) return "audio";
+  if (VTF_EXTENSIONS.has(ext)) return "vtf";
+  if (PCF_EXTENSIONS.has(ext)) return "pcf";
+  if (BSP_EXTENSIONS.has(ext)) return "bsp";
+  if (NAV_EXTENSIONS.has(ext)) return "nav";
+  if (MODEL_EXTENSIONS.has(ext)) return "model";
+  if (PHY_EXTENSIONS.has(ext)) return "phy";
+  return "binary";
+}
+
+/** 冲突页「打开」按钮的提示文案 */
+export function conflictOpenActionTitle(path: string): string {
+  const kind = conflictPreviewKind(path);
+  if (kind === "text") return "打开并编辑该文本文件在各 Mod 中的内容";
+  if (kind === "binary") return "打开查看文件信息并可按本地文件替换";
+  return "在冲突组各 Mod 中预览该文件（支持按本地文件替换）";
 }

@@ -2510,4 +2510,117 @@ input.checkbox:disabled {
   white-space: nowrap;
 }
 
+/* 冲突组展开区：grid-template-rows 0fr ↔ 1fr 做高度过渡，内容同步淡入并轻微下滑 */
+.expand-region {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease;
+}
+
+.expand-region-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.expand-region-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.expand-region-content {
+  transform: translateY(-8px);
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.expand-region-open .expand-region-content {
+  transform: translateY(0);
+}
+
+/* 冲突组卡片：展开时底色与轻微投影平滑过渡，避免状态切换生硬跳变 */
+.conflict-group {
+  transition:
+    background-color 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.conflict-group[data-open="true"] {
+  box-shadow: 0 10px 24px -18px rgba(0, 0, 0, 0.45);
+}
+
+/* 系统/应用开启减少动效时：直接切换状态，不播放展开收起过渡 */
+:root[data-motion="reduced"] .expand-region,
+:root[data-motion="reduced"] .expand-region-content,
+:root[data-motion="reduced"] .conflict-group {
+  transition: none;
+}
+
+:root[data-motion="reduced"] .expand-region-content {
+  transform: none;
+}
+
+/* 游戏目录快捷切换浮层：贴着触发胶囊的一侧轻微缩放 + 位移淡入，收起反向淡出。
+   浮层常驻挂载，靠 data-open 切换状态，保证关闭过渡能完整播完。 */
+.game-dir-panel {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform-origin: top right;
+  transform: translate3d(0, -8px, 0) scale(0.96);
+  transition:
+    opacity 0.16s ease,
+    transform 0.2s cubic-bezier(0.4, 0, 1, 1),
+    visibility 0s linear 0.2s;
+}
+
+/* 下方空间不足时浮层向上展开，缩放原点与滑入方向同步翻转 */
+.game-dir-panel[data-placement="up"] {
+  transform-origin: bottom right;
+  transform: translate3d(0, 8px, 0) scale(0.96);
+}
+
+.game-dir-panel[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 0.18s ease,
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+/* 目录条目依次错峰入场，形成从触发按钮向下铺开的层次感 */
+.game-dir-panel[data-open="true"] .game-dir-item {
+  animation: game-dir-item-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: var(--dir-delay, 0ms);
+}
+
+@keyframes game-dir-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 减少动效时：直接切换显示状态，不播放缩放淡入与条目错峰动画 */
+:root[data-motion="reduced"] .game-dir-panel,
+:root[data-motion="reduced"] .game-dir-panel[data-open="true"] {
+  transition: none;
+  transform: none;
+}
+
+:root[data-motion="reduced"] .game-dir-panel[data-open="true"] .game-dir-item {
+  animation: none;
+}
+
 
