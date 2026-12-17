@@ -20,6 +20,16 @@ interface Props {
 const PANEL_WIDTH = 252;
 const PANEL_MAX_HEIGHT = 320;
 const EDGE_GAP = 8;
+/** 与 index.css 中 .select-popover 的退出动画时长保持一致 */
+const CLOSE_MS = 130;
+
+type Phase = "closed" | "open" | "closing";
+
+interface PanelPos {
+  left: number;
+  top: number;
+  placement: "down" | "up";
+}
 
 /**
  * 多选标签下拉。
@@ -40,10 +50,52 @@ export function MultiTagSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState(false);
+  const [phase, setPhase] = useState<Phase>("closed");
+  const phaseRef = useRef<Phase>("closed");
+  const timerRef = useRef<number | null>(null);
   const [query, setQuery] = useState("");
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<PanelPos | null>(null);
+  const open = phase === "open";
 
+  const clearCloseTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const openPanel = () => {
+    clearCloseTimer();
+    phaseRef.current = "open";
+    setPos(null);
+    setPhase("open");
+  };
+
+  const closePanel = () => {
+    if (phaseRef.current !== "open") return;
+    // 减少动效模式下不播放收起过渡，立即卸载
+    if (document.documentElement.dataset.motion === "reduced") {
+      closeImmediately();
+      return;
+    }
+    phaseRef.current = "closing";
+    setPhase("closing");
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      phaseRef.current = "closed";
+      setPos(null);
+      setPhase("closed");
+    }, CLOSE_MS);
+  };
+
+  const closeImmediately = () => {
+    clearCloseTimer();
+    phaseRef.current = "closed";
+    setPos(null);
+    setPhase("closed");
+  };
+
+  const searching = query.trim().length > 0;
   const visibleOptions = useMemo(() => {
     const kw = query.trim().toLowerCase();
     if (!kw) return options;
@@ -52,7 +104,7 @@ export function MultiTagSelect({
 
   // 打开时先算位置，再聚焦搜索框：面板宽度固定，高度按实际内容限制
   useLayoutEffect(() => {
-    if (!open) return;
+    if (phase !== "open") return;
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     const height = Math.min(PANEL_MAX_HEIGHT, panelRef.current?.offsetHeight ?? PANEL_MAX_HEIGHT);
@@ -62,47 +114,58 @@ export function MultiTagSelect({
     );
     const below = rect.bottom + 6;
     const openUp = window.innerHeight - below < height + EDGE_GAP;
-    setPos({ left, top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below });
+    setPos({
+      left,
+      top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below,
+      placement: openUp ? "up" : "down",
+    });
     searchRef.current?.focus();
-  }, [open]);
+  }, [phase]);
 
   // 点击外部 / Esc / 外层滚动 / 缩放都关闭；面板自身滚动不算，否则滚轮翻标签会让浮层消失
   useEffect(() => {
-    if (!open) return;
+    if (phase !== "open") return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      setOpen(false);
+      closePanel();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
+        closePanel();
       }
     };
-    const onViewportChange = () => setOpen(false);
     // 面板内滚动（选项列表 / 搜索框）不关闭：事件目标落在面板内时直接忽略
     const onScroll = (event: Event) => {
       const target = event.target;
       if (target instanceof Node && panelRef.current?.contains(target)) return;
-      setOpen(false);
+      closeImmediately();
     };
+    const onResize = () => closeImmediately();
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("resize", onResize);
     };
-  }, [open]);
+  }, [phase]);
 
-  // 关闭后清除搜索词，下次打开是完整列表
+  // 完全关闭后再清除搜索词，避免收起动画期间列表突然跳回全部标签
   useEffect(() => {
-    if (!open) setQuery("");
-  }, [open]);
+    if (phase === "closed") setQuery("");
+  }, [phase]);
+
+  useEffect(
+    () => () => {
+      clearCloseTimer();
+    },
+    [],
+  );
 
   function toggle(tag: string) {
     onChange(selected.includes(tag) ? selected.filter((t) => t !== tag) : [...selected, tag]);
@@ -120,7 +183,7 @@ export function MultiTagSelect({
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => (phaseRef.current === "open" ? closePanel() : openPanel())}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={cx(
@@ -141,18 +204,20 @@ export function MultiTagSelect({
         <Icon
           name="chevron"
           size={12}
-          className={cx("shrink-0 opacity-70 transition-transform", open && "rotate-90")}
+          className={cx("shrink-0 opacity-70 transition-transform duration-150", open && "rotate-90")}
         />
       </button>
 
-      {open &&
+      {phase !== "closed" &&
         createPortal(
           <div
             ref={panelRef}
             role="listbox"
             aria-multiselectable="true"
             aria-label={title}
-            className="glass-float fixed z-[46] flex flex-col rounded-[12px] p-1.5"
+            data-placement={pos?.placement ?? "down"}
+            data-closing={phase === "closing" ? "true" : "false"}
+            className="glass-float select-popover fixed z-[46] flex flex-col rounded-[12px] p-1.5"
             style={{
               left: pos?.left ?? 0,
               top: pos?.top ?? 0,
@@ -198,7 +263,7 @@ export function MultiTagSelect({
               ) : (
                 // 标签云：用可点胶囊代替多选框，选中态靠主题色填充与内高光表达
                 <div className="flex flex-wrap gap-1.5 pb-1">
-                  {visibleOptions.map((tag) => {
+                  {visibleOptions.map((tag, index) => {
                     const checked = selected.includes(tag);
                     return (
                       <button
@@ -207,7 +272,9 @@ export function MultiTagSelect({
                         role="option"
                         aria-selected={checked}
                         onClick={() => toggle(tag)}
+                        style={searching ? undefined : { animationDelay: `${12 + Math.min(index, 6) * 10}ms` }}
                         className={cx(
+                          !searching && "select-popover-item",
                           "max-w-full shrink-0 truncate rounded-full border px-2.5 py-[3px] text-[11.5px] transition-all",
                           checked
                             ? "border-[color-mix(in_srgb,var(--accent)_62%,transparent)] bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] font-medium text-[var(--accent)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--glass-hi)_70%,transparent)]"

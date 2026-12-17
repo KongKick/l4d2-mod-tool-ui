@@ -7,6 +7,7 @@
 
 import { useMemo, useState } from "react";
 import { Icon } from "./Icon";
+import { HighlightText } from "./HighlightText";
 import { cx } from "../lib/cx";
 import { buildPathTree, countFiles, type PathNode } from "../lib/pathTree";
 import { conflictOpenActionTitle, fileKind } from "../lib/vpkFileKind";
@@ -16,6 +17,8 @@ interface Props {
   files: string[];
   /** 文件打开入口（文本可编辑，其他格式预览/替换）；不传则不显示「打开」 */
   onOpenFile?: (file: string) => void;
+  /** 搜索关键词：在目录名与文件名中高亮命中片段 */
+  highlightTerms?: string[];
 }
 
 /**
@@ -23,8 +26,22 @@ interface Props {
  *
  * <p>默认展开前两层，深层目录折叠，避免几百个文件一次性铺满屏幕。
  */
-export function ConflictFileTree({ files, onOpenFile }: Props) {
+export function ConflictFileTree({ files, onOpenFile, highlightTerms = [] }: Props) {
   const tree = useMemo(() => buildPathTree(files), [files]);
+  // 树形节点按单段展示：带 "/" 的路径关键词拆成目录段，才能命中对应的目录行
+  const treeTerms = useMemo(() => {
+    if (highlightTerms.length === 0) return [];
+    const terms = new Set<string>();
+    for (const term of highlightTerms) {
+      terms.add(term);
+      if (term.includes("/")) {
+        for (const part of term.split("/")) {
+          if (part) terms.add(part);
+        }
+      }
+    }
+    return [...terms];
+  }, [highlightTerms]);
   // 折叠集合：记录「被收起」的目录路径，默认空 = 全部展开
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
@@ -52,6 +69,7 @@ export function ConflictFileTree({ files, onOpenFile }: Props) {
             collapsed={collapsed}
             onToggle={toggle}
             onOpenFile={onOpenFile}
+            highlightTerms={treeTerms}
           />
         ))}
       </ul>
@@ -65,12 +83,14 @@ function TreeItem({
   collapsed,
   onToggle,
   onOpenFile,
+  highlightTerms,
 }: {
   node: PathNode;
   depth: number;
   collapsed: Set<string>;
   onToggle: (path: string) => void;
   onOpenFile?: (file: string) => void;
+  highlightTerms: string[];
 }) {
   const isDir = node.file === null;
   const open = isDir && !collapsed.has(node.path);
@@ -97,7 +117,9 @@ function TreeItem({
               className={cx("shrink-0 text-faint transition-transform", open && "rotate-90")}
             />
             <Icon name="folder" size={11} className="shrink-0 text-[var(--accent)]/70" />
-            <span className="truncate font-medium text-dim">{node.name}</span>
+            <span className="truncate font-medium text-dim">
+              <HighlightText text={node.name} terms={highlightTerms} />
+            </span>
             <span className="shrink-0 font-mono text-[10px] text-faint/70">
               {countFiles(node)}
             </span>
@@ -108,7 +130,7 @@ function TreeItem({
             <span className="w-[10px] shrink-0" />
             {kind && <span className={cx("chip shrink-0 text-[9.5px]", kind.className)}>{kind.label}</span>}
             <span className="min-w-0 flex-1 truncate text-dim" title={node.file ?? node.name}>
-              {node.name}
+              <HighlightText text={node.name} terms={highlightTerms} />
             </span>
             {onOpenFile && (
               <button
@@ -136,6 +158,7 @@ function TreeItem({
               collapsed={collapsed}
               onToggle={onToggle}
               onOpenFile={onOpenFile}
+              highlightTerms={highlightTerms}
             />
           ))}
         </ul>

@@ -568,6 +568,7 @@ export function RecyclePanel({ onNotify, onRestored, active = true }: Props) {
             </button>
           )}
           <Segmented
+            variant="soft"
             value={kindFilter}
             onChange={(value) => setKindFilter(value as "" | RecycleKind)}
             options={[

@@ -78,22 +78,29 @@ export function PanelHeader({ title, meta, actions, hint, className }: PanelHead
   );
 }
 
-/** 分段切换控件，用于页签/类型筛选 */
+/** 分段切换控件，用于页签/类型筛选；soft 变体与下载管理页筛选组保持同一套视觉 */
 export function Segmented<T extends string>({
   value,
   options,
   onChange,
   className,
+  variant = "default",
 }: {
   value: T;
   options: { value: T; label: ReactNode }[];
   onChange: (value: T) => void;
   className?: string;
+  /** default：卡片高亮选中；soft：轻边框容器 + 主题色柔底选中，用于列表顶部筛选 */
+  variant?: "default" | "soft";
 }) {
+  const soft = variant === "soft";
   return (
     <div
       className={cx(
-        "inline-flex items-center gap-0.5 rounded-[10px] border border-line bg-[var(--inset)] p-0.5",
+        "inline-flex items-center gap-0.5 border border-line p-0.5",
+        soft
+          ? "shrink-0 rounded-[9px] bg-[var(--card-bg-soft)]"
+          : "rounded-[10px] bg-[var(--inset)]",
         className,
       )}
     >
@@ -103,9 +110,13 @@ export function Segmented<T extends string>({
           <button
             key={option.value}
             className={cx(
-              "rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+              soft
+                ? "rounded-[7px] px-2.5 py-1 text-[11.5px] transition-colors"
+                : "rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
               active
-                ? "bg-[var(--card-bg)] text-ink shadow-[var(--shadow-sm)]"
+                ? soft
+                  ? "bg-[var(--accent-soft)] text-ink"
+                  : "bg-[var(--card-bg)] text-ink shadow-[var(--shadow-sm)]"
                 : "text-dim hover:text-ink",
             )}
             onClick={() => onChange(option.value)}

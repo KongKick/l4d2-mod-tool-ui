@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
@@ -36,19 +36,58 @@ const MENU_WIDTH = 208;
 const EDGE_GAP = 8;
 /** 向上展开时与锚点上沿的间距，避免菜单压住触发按钮 */
 const MENU_GAP = 8;
+/** 与 index.css 中 .select-popover 的退出动画时长保持一致 */
+const CLOSE_MS = 130;
 
 /**
  * 数据行右键菜单。
  *
  * <p>portal 到 body：表格滚动容器带 overflow，菜单留在内部会被裁切；
  * Panel 的 backdrop-filter 会形成 backdrop root，只有 portal 出去才能模糊到背后的行内容。
- * 打开时铺透明遮罩，点击外部、滚动、缩放或 Esc 都会关闭。
+ * 打开时铺透明遮罩，点击外部、滚动、缩放或 Esc 都会关闭；关闭前播放收起过渡。
  */
 export function ContextMenu({ x, y, placement = "down", entries, onSelect, onClose }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  /** 先播放收起过渡，动画结束后通知宿主卸载并执行选项动作；减少动效时立即完成 */
+  const requestClose = useCallback(
+    (after?: () => void) => {
+      if (closingRef.current) return;
+      if (document.documentElement.dataset.motion === "reduced") {
+        onClose();
+        after?.();
+        return;
+      }
+      closingRef.current = true;
+      setClosing(true);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        closingRef.current = false;
+        onClose();
+        after?.();
+      }, CLOSE_MS);
+    },
+    [onClose],
+  );
 
   useLayoutEffect(() => {
+    // 同一实例切换到新的锚点（例如菜单打开时右键另一行）时，取消正在进行的收起并重新展开
+    if (closingRef.current) {
+      clearCloseTimer();
+      closingRef.current = false;
+      setClosing(false);
+    }
     const height = menuRef.current?.offsetHeight ?? 0;
     const left = Math.min(Math.max(EDGE_GAP, x), Math.max(EDGE_GAP, window.innerWidth - MENU_WIDTH - EDGE_GAP));
     const maxTop = Math.max(EDGE_GAP, window.innerHeight - height - EDGE_GAP);
@@ -58,16 +97,20 @@ export function ContextMenu({ x, y, placement = "down", entries, onSelect, onClo
         ? Math.min(Math.max(EDGE_GAP, y - height - MENU_GAP), maxTop)
         : Math.min(Math.max(EDGE_GAP, y), maxTop);
     setPos({ left, top });
-  }, [x, y, placement]);
+    // 打开后把焦点放到第一个可用项，方便键盘操作
+    if (!closingRef.current) {
+      menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    }
+  }, [x, y, placement, clearCloseTimer]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        requestClose();
       }
     };
-    const onViewportChange = () => onClose();
+    const onViewportChange = () => requestClose();
     document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("scroll", onViewportChange, true);
     window.addEventListener("resize", onViewportChange);
@@ -76,11 +119,13 @@ export function ContextMenu({ x, y, placement = "down", entries, onSelect, onClo
       window.removeEventListener("scroll", onViewportChange, true);
       window.removeEventListener("resize", onViewportChange);
     };
-  }, [onClose]);
+  }, [requestClose]);
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
 
   /** 上下方向键 / Home / End 在可用菜单项之间移动焦点 */
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    if (closingRef.current || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const buttons = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [],
@@ -97,13 +142,19 @@ export function ContextMenu({ x, y, placement = "down", entries, onSelect, onClo
 
   return createPortal(
     <>
-      {/* 透明遮罩：点击菜单之外任意位置关闭，也避免误触下层按钮 */}
-      <div className="fixed inset-0 z-[45]" aria-hidden="true" onPointerDown={onClose} />
+      {/* 透明遮罩：点击菜单之外任意位置关闭，也避免菜单打开时误触下层按钮；收起期间放行指针 */}
+      <div
+        className={cx("fixed inset-0 z-[45]", closing && "pointer-events-none")}
+        aria-hidden="true"
+        onPointerDown={() => requestClose()}
+      />
       <div
         ref={menuRef}
         role="menu"
         aria-label="右键菜单"
-        className="glass-float fixed z-[46] w-[208px] rounded-[12px] p-1"
+        data-placement={placement}
+        data-closing={closing ? "true" : "false"}
+        className="glass-float select-popover fixed z-[46] w-[208px] rounded-[12px] p-1"
         style={
           pos
             ? { left: pos.left, top: pos.top }
@@ -126,15 +177,16 @@ export function ContextMenu({ x, y, placement = "down", entries, onSelect, onClo
               aria-checked={entry.checked}
               aria-label={entry.label}
               disabled={entry.disabled}
+              style={{ animationDelay: `${12 + Math.min(index, 6) * 10}ms` }}
               className={cx(
-                "flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[12px] transition-colors",
+                "select-popover-item flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[12px] transition-colors",
                 entry.tone === "danger"
                   ? "text-[var(--danger)] hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] focus-visible:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] focus-visible:outline-none"
                   : "text-dim hover:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] hover:text-ink focus-visible:bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] focus-visible:text-ink focus-visible:outline-none",
                 entry.checked && "text-[var(--accent)]",
                 "disabled:pointer-events-none disabled:opacity-40",
               )}
-              onClick={() => onSelect(entry.id)}
+              onClick={() => requestClose(() => onSelect(entry.id))}
             >
               <Icon
                 name={entry.icon}

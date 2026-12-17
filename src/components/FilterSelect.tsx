@@ -30,6 +30,16 @@ interface Props<T extends string> {
 const PANEL_WIDTH = 196;
 const PANEL_MAX_HEIGHT = 320;
 const EDGE_GAP = 8;
+/** 与 index.css 中 .select-popover 的退出动画时长保持一致 */
+const CLOSE_MS = 130;
+
+type Phase = "closed" | "open" | "closing";
+
+interface PanelPos {
+  left: number;
+  top: number;
+  placement: "down" | "up";
+}
 
 /**
  * 单选筛选下拉。
@@ -49,12 +59,53 @@ export function FilterSelect<T extends string>({
 }: Props<T>) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [phase, setPhase] = useState<Phase>("closed");
+  const phaseRef = useRef<Phase>("closed");
+  const timerRef = useRef<number | null>(null);
+  const [pos, setPos] = useState<PanelPos | null>(null);
+  const open = phase === "open";
+
+  const clearCloseTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const openPanel = () => {
+    clearCloseTimer();
+    phaseRef.current = "open";
+    setPos(null);
+    setPhase("open");
+  };
+
+  const closePanel = () => {
+    if (phaseRef.current !== "open") return;
+    // 减少动效模式下不播放收起过渡，立即卸载
+    if (document.documentElement.dataset.motion === "reduced") {
+      closeImmediately();
+      return;
+    }
+    phaseRef.current = "closing";
+    setPhase("closing");
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      phaseRef.current = "closed";
+      setPos(null);
+      setPhase("closed");
+    }, CLOSE_MS);
+  };
+
+  const closeImmediately = () => {
+    clearCloseTimer();
+    phaseRef.current = "closed";
+    setPos(null);
+    setPhase("closed");
+  };
 
   // 打开时先算位置：面板靠右对齐触发器，空间不足时向上展开
   useLayoutEffect(() => {
-    if (!open) return;
+    if (phase !== "open") return;
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     const height = Math.min(PANEL_MAX_HEIGHT, panelRef.current?.offsetHeight ?? PANEL_MAX_HEIGHT);
@@ -64,35 +115,51 @@ export function FilterSelect<T extends string>({
     );
     const below = rect.bottom + 6;
     const openUp = window.innerHeight - below < height + EDGE_GAP;
-    setPos({ left, top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below });
-  }, [open]);
+    setPos({
+      left,
+      top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below,
+      placement: openUp ? "up" : "down",
+    });
+  }, [phase]);
 
-  // 点击外部 / Esc / 外层滚动 / 缩放都关闭
+  // 点击外部 / Esc / 外层滚动 / 缩放都关闭；面板内部滚动不算，避免长列表翻看时浮层消失
   useEffect(() => {
-    if (!open) return;
+    if (phase !== "open") return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      setOpen(false);
+      closePanel();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
+        closePanel();
       }
     };
-    const onViewportChange = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && panelRef.current?.contains(target)) return;
+      closeImmediately();
+    };
+    const onResize = () => closeImmediately();
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", onViewportChange, true);
-    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", onViewportChange, true);
-      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
     };
-  }, [open]);
+  }, [phase]);
+
+  useEffect(
+    () => () => {
+      clearCloseTimer();
+    },
+    [],
+  );
 
   const isActive = active ?? value !== "";
   const current = options.find((option) => option.value === value);
@@ -102,7 +169,7 @@ export function FilterSelect<T extends string>({
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => (phaseRef.current === "open" ? closePanel() : openPanel())}
         aria-haspopup="listbox"
         aria-expanded={open}
         title={title ?? label}
@@ -119,17 +186,19 @@ export function FilterSelect<T extends string>({
         <Icon
           name="chevron"
           size={11}
-          className={cx("shrink-0 opacity-70 transition-transform", open && "rotate-90")}
+          className={cx("shrink-0 opacity-70 transition-transform duration-150", open && "rotate-90")}
         />
       </button>
 
-      {open &&
+      {phase !== "closed" &&
         createPortal(
           <div
             ref={panelRef}
             role="listbox"
             aria-label={title ?? label}
-            className="glass-float fixed z-[46] flex max-h-[320px] flex-col overflow-y-auto rounded-[12px] p-1.5"
+            data-placement={pos?.placement ?? "down"}
+            data-closing={phase === "closing" ? "true" : "false"}
+            className="glass-float select-popover fixed z-[46] flex max-h-[320px] flex-col overflow-y-auto overscroll-contain rounded-[12px] p-1.5"
             style={{
               left: pos?.left ?? 0,
               top: pos?.top ?? 0,
@@ -142,7 +211,7 @@ export function FilterSelect<T extends string>({
                 {title}
               </span>
             )}
-            {options.map((option) => {
+            {options.map((option, index) => {
               const checked = option.value === value;
               return (
                 <button
@@ -152,10 +221,11 @@ export function FilterSelect<T extends string>({
                   aria-selected={checked}
                   onClick={() => {
                     onChange(option.value);
-                    setOpen(false);
+                    closePanel();
                   }}
+                  style={{ animationDelay: `${12 + Math.min(index, 6) * 10}ms` }}
                   className={cx(
-                    "flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12px] transition-colors",
+                    "select-popover-item flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12px] transition-colors",
                     checked
                       ? "bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]"
                       : "text-dim hover:bg-[color-mix(in_srgb,var(--accent)_9%,transparent)] hover:text-ink",

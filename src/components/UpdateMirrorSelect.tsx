@@ -14,9 +14,23 @@ interface Props {
   onChange: (url: string) => void;
 }
 
+interface PanelPos {
+  left: number;
+  top: number;
+  maxHeight: number;
+  placement: "down" | "up";
+}
+
+type Phase = "closed" | "open" | "closing";
+
 const PANEL_WIDTH = 300;
 const PANEL_MAX_HEIGHT = 300;
 const EDGE_GAP = 8;
+const PANEL_GAP = 6;
+/** 下方至少留出这么多高度才优先向下展开；低于它且上方更宽裕时才向上翻转 */
+const MIN_SPACE_BELOW = 168;
+/** 与 index.css 中 .select-popover 的退出动画时长保持一致 */
+const CLOSE_MS = 130;
 
 function sourceLabel(mirror: UpdateMirror): string {
   if (mirror.label) return mirror.label;
@@ -48,51 +62,120 @@ function latencyClass(mirror: UpdateMirror): string {
 export function UpdateMirrorSelect({ value, mirrors, probing, disabled, onChange }: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [phase, setPhase] = useState<Phase>("closed");
+  const phaseRef = useRef<Phase>("closed");
+  const timerRef = useRef<number | null>(null);
+  const [pos, setPos] = useState<PanelPos | null>(null);
+  const open = phase === "open";
+
+  const clearCloseTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const openPanel = () => {
+    clearCloseTimer();
+    phaseRef.current = "open";
+    setPos(null);
+    setPhase("open");
+  };
+
+  const closePanel = () => {
+    if (phaseRef.current !== "open") return;
+    // 减少动效模式下不播放收起过渡，立即卸载
+    if (document.documentElement.dataset.motion === "reduced") {
+      closeImmediately();
+      return;
+    }
+    phaseRef.current = "closing";
+    setPhase("closing");
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      phaseRef.current = "closed";
+      setPos(null);
+      setPhase("closed");
+    }, CLOSE_MS);
+  };
+
+  const closeImmediately = () => {
+    clearCloseTimer();
+    phaseRef.current = "closed";
+    setPos(null);
+    setPhase("closed");
+  };
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (phase !== "open") return;
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const height = Math.min(
+    const panelWidth = Math.min(PANEL_WIDTH, Math.max(0, window.innerWidth - EDGE_GAP * 2));
+    const left = Math.min(
+      Math.max(EDGE_GAP, rect.left),
+      Math.max(EDGE_GAP, window.innerWidth - panelWidth - EDGE_GAP),
+    );
+    const naturalHeight = Math.min(
       PANEL_MAX_HEIGHT,
       panelRef.current?.offsetHeight ?? PANEL_MAX_HEIGHT,
     );
-    const left = Math.min(
-      Math.max(EDGE_GAP, rect.left),
-      Math.max(EDGE_GAP, window.innerWidth - PANEL_WIDTH - EDGE_GAP),
-    );
-    const below = rect.bottom + 6;
-    const openUp = window.innerHeight - below < height + EDGE_GAP;
-    setPos({ left, top: openUp ? Math.max(EDGE_GAP, rect.top - height - 6) : below });
-  }, [open]);
+    const spaceBelow = window.innerHeight - rect.bottom - PANEL_GAP - EDGE_GAP;
+    const spaceAbove = rect.top - PANEL_GAP - EDGE_GAP;
+    // 优先向下展开：下方哪怕略紧也只限制浮层最大高度并内部滚动，不整体翻到触发器上方遮挡内容；
+    // 只有下方确实太窄（例如触发器贴近窗口底部）且上方明显更宽裕时才向上翻转。
+    const openUp = spaceBelow < MIN_SPACE_BELOW && spaceAbove > spaceBelow;
+    const available = Math.max(80, openUp ? spaceAbove : spaceBelow);
+    const maxHeight = Math.min(PANEL_MAX_HEIGHT, available);
+    const height = Math.min(naturalHeight, maxHeight);
+    const top = openUp
+      ? Math.max(EDGE_GAP, rect.top - PANEL_GAP - height)
+      : Math.min(rect.bottom + PANEL_GAP, window.innerHeight - EDGE_GAP - height);
+    setPos({
+      left,
+      top,
+      maxHeight,
+      placement: openUp ? "up" : "down",
+    });
+  }, [phase]);
 
   useEffect(() => {
-    if (!open) return;
+    if (phase !== "open") return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      setOpen(false);
+      closePanel();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
+        closePanel();
       }
     };
-    const onViewportChange = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      // 浮层自身内容超出最大高度时需要允许内部滚动，不能把这次滚动当成外层滚动而关闭
+      if (target instanceof Node && panelRef.current?.contains(target)) return;
+      closeImmediately();
+    };
+    const onResize = () => closeImmediately();
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", onViewportChange, true);
-    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", onViewportChange, true);
-      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
     };
-  }, [open]);
+  }, [phase]);
+
+  useEffect(
+    () => () => {
+      clearCloseTimer();
+    },
+    [],
+  );
 
   const current = mirrors.find((mirror) => mirror.url === value) ?? mirrors[0];
 
@@ -102,7 +185,7 @@ export function UpdateMirrorSelect({ value, mirrors, probing, disabled, onChange
         ref={triggerRef}
         type="button"
         disabled={disabled || mirrors.length === 0}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => (phase === "open" ? closePanel() : openPanel())}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={cx(
@@ -124,30 +207,33 @@ export function UpdateMirrorSelect({ value, mirrors, probing, disabled, onChange
           name={probing ? "refresh" : "chevron"}
           size={11}
           className={cx(
-            "shrink-0 opacity-70",
+            "shrink-0 opacity-70 transition-transform duration-150",
             probing ? "animate-spin text-[var(--accent)]" : open && "rotate-90",
           )}
         />
       </button>
 
-      {open &&
+      {phase !== "closed" &&
         createPortal(
           <div
             ref={panelRef}
             role="listbox"
             aria-label="下载源选择"
-            className="glass-float fixed z-[55] flex max-h-[300px] flex-col overflow-y-auto rounded-[12px] p-1.5"
+            data-placement={pos?.placement ?? "down"}
+            data-closing={phase === "closing" ? "true" : "false"}
+            className="glass-float select-popover fixed z-[55] flex flex-col overflow-y-auto overscroll-contain rounded-[12px] p-1.5"
             style={{
               left: pos?.left ?? 0,
               top: pos?.top ?? 0,
               width: PANEL_WIDTH,
+              maxHeight: pos?.maxHeight ?? PANEL_MAX_HEIGHT,
               visibility: pos ? "visible" : "hidden",
             }}
           >
             <span className="shrink-0 px-2 pb-1.5 text-[10px] font-semibold tracking-[0.08em] text-faint uppercase">
               下载源选择
             </span>
-            {mirrors.map((mirror) => {
+            {mirrors.map((mirror, index) => {
               const checked = mirror.url === value;
               return (
                 <button
@@ -157,10 +243,11 @@ export function UpdateMirrorSelect({ value, mirrors, probing, disabled, onChange
                   aria-selected={checked}
                   onClick={() => {
                     onChange(mirror.url);
-                    setOpen(false);
+                    closePanel();
                   }}
+                  style={{ animationDelay: `${12 + Math.min(index, 6) * 10}ms` }}
                   className={cx(
-                    "flex min-h-9 w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] transition-colors",
+                    "select-popover-item flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[12px] transition-colors",
                     checked
                       ? "bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]"
                       : "text-dim hover:bg-[color-mix(in_srgb,var(--accent)_9%,transparent)] hover:text-ink",

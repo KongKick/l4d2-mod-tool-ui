@@ -170,7 +170,7 @@ export function ModList({
   const [saving, setSaving] = useState(false);
   // 详情弹窗只展示概览；VPK 浏览已拆成独立页面
   const [detailFile, setDetailFile] = useState<string | null>(null);
-  // 枪皮模型预览弹窗目标；复用 VPK 模型接口，只读展示枪械模型
+  // 模型预览弹窗目标；复用 VPK 模型接口，只读展示 Mod 内的 .mdl 模型
   const [weaponPreview, setWeaponPreview] = useState<ModInfo | null>(null);
   // 加载顺序弹窗
   const [loadOrderOpen, setLoadOrderOpen] = useState(false);
@@ -833,7 +833,7 @@ export function ModList({
     const entries: ContextMenuEntry[] = [
       { id: "detail", label: "详情", icon: "info" },
       { id: "content", label: "浏览内容", icon: "folder" },
-      { id: "weaponPreview", label: "预览枪皮模型", icon: "box" },
+      { id: "weaponPreview", label: "预览Mod模型", icon: "box" },
       { id: "copyTitle", label: "复制 Mod 名称", icon: "copy" },
       { id: "copyFileName", label: "复制文件名", icon: "copy" },
       "divider",
@@ -1852,7 +1852,7 @@ export function ModList({
           items={[
             { id: "detail", label: "详情", icon: "info" },
             { id: "content", label: "浏览内容", icon: "folder" },
-            { id: "weaponPreview", label: "预览枪皮模型", icon: "box" },
+            { id: "weaponPreview", label: "预览Mod模型", icon: "box" },
             // 工坊行补充原项目的两个入口：跳转页面与复制工坊 ID
             ...(rowMenu.mod.location === "workshop"
               ? [

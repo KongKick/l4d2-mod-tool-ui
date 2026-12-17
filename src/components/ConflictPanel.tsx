@@ -13,6 +13,7 @@ import { ConflictFileTree } from "./ConflictFileTree";
 import { ConflictModsDialog } from "./ConflictModsDialog";
 import { ConflictFilePreviewDialog } from "./ConflictFilePreviewDialog";
 import { ConflictTextDialog } from "./ConflictTextDialog";
+import { HighlightText } from "./HighlightText";
 import { EmptyState, Panel, PanelHeader, Segmented } from "./ui";
 import { cx } from "../lib/cx";
 import { writeClipboardText } from "../lib/clipboard";
@@ -35,6 +36,27 @@ const SEVERITY_LABEL: Record<string, string> = {
   warning: "警告",
   info: "一般",
 };
+
+/** 冲突级别对应的头部说明：切换筛选时同步更新，文案按级别给出处理建议 */
+const FILTER_HINT: Record<Severity, string> = {
+  all: "同一文件被多个 Mod 提供时只有加载顺序靠后的生效；严重级冲突通常是地图、missions、scripts 等。",
+  critical: "这类冲突容易造成游戏闪退，建议优先排查并尽快处理。",
+  warning: "这类冲突可能引起功能异常，或出现贴图、模型与界面显示错误。",
+  info: "这类冲突影响相对较小，通常不会妨碍正常游玩。",
+};
+
+/** 冲突组搜索：在 Mod 名称、VPK 文件名、冲突文件与目录路径中做忽略大小写的多关键词匹配 */
+function matchesConflictQuery(group: ConflictGroup, terms: string[]): boolean {
+  if (terms.length === 0) return true;
+  const haystack = [
+    ...group.vpkFiles.flatMap((vpk) => [vpk.title, vpk.name]),
+    ...group.files,
+  ]
+    .join("\n")
+    .toLowerCase()
+    .replace(/\\/g, "/");
+  return terms.every((term) => haystack.includes(term));
+}
 
 /** 严重级别对应的左侧强调色与徽章 */
 const SEVERITY_STYLE: Record<string, { border: string; badge: string; text: string }> = {
@@ -143,6 +165,8 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
   const [result, setResult] = useState<ConflictResult | null>(null);
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState<Severity>("all");
+  // 搜索关键词：匹配 Mod 名称、VPK 文件名、冲突文件全路径（同时覆盖文件名与目录名）
+  const [search, setSearch] = useState("");
   // 允许多组同时展开：对比不同冲突范围时不用来回收起
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // 展开区的形态：列表便于逐条核对，树形便于看目录聚集情况
@@ -176,14 +200,19 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
   // 页面常驻缓存：从其他页面切回时重新检测，让「扫描 N 个 VPK」跟随当前的 Mod 启用情况
   useActiveRefresh(active, () => void run());
 
-  const groups = (result?.conflictGroups ?? []).filter(
+  const searchTerms = search.trim().toLowerCase().replace(/\\/g, "/").split(/\s+/).filter(Boolean);
+  const searchedGroups = (result?.conflictGroups ?? []).filter((g) =>
+    matchesConflictQuery(g, searchTerms),
+  );
+  const groups = searchedGroups.filter(
     (g) => filter === "all" || g.severity === filter,
   );
   const counts = {
-    critical: (result?.conflictGroups ?? []).filter((g) => g.severity === "critical").length,
-    warning: (result?.conflictGroups ?? []).filter((g) => g.severity === "warning").length,
-    info: (result?.conflictGroups ?? []).filter((g) => g.severity === "info").length,
+    critical: searchedGroups.filter((g) => g.severity === "critical").length,
+    warning: searchedGroups.filter((g) => g.severity === "warning").length,
+    info: searchedGroups.filter((g) => g.severity === "info").length,
   };
+  const searching = searchTerms.length > 0;
   const allOpen = groups.length > 0 && groups.every((g) => expanded.has(groupKey(g)));
 
   function groupKey(group: ConflictGroup): string {
@@ -235,8 +264,11 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
           )
         }
         hint={
-          <span className="min-w-0 text-[11px] leading-relaxed text-faint">
-            同一文件被多个 Mod 提供时只有加载顺序靠后的生效；严重级冲突通常是地图、missions、scripts 等。
+          <span
+            className="min-w-0 text-[11px] leading-relaxed text-faint"
+            title={FILTER_HINT[filter]}
+          >
+            {FILTER_HINT[filter]}
           </span>
         }
         actions={
@@ -247,9 +279,39 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
         }
       />
 
-      {/* 筛选 + 展示形态 */}
-      <div className="flex shrink-0 flex-wrap items-center gap-4 border-b border-line px-4 py-2.5">
+      {/* 搜索 + 级别筛选 + 展示形态：布局参考下载管理页，搜索框在左并占满剩余宽度 */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
+        <div className="relative min-w-[220px] flex-1">
+          <Icon
+            name="search"
+            size={13}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
+          />
+          <input
+            className={cx("field pl-8", search ? "pr-8" : "pr-3")}
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setSearch("");
+            }}
+            placeholder="搜索 Mod、文件名或目录…"
+            aria-label="搜索冲突 Mod、文件名或目录"
+            title="支持搜索冲突 Mod 名称、VPK 文件名、冲突文件路径或目录名"
+          />
+          {search && (
+            <button
+              type="button"
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded-[5px] p-0.5 text-faint transition-colors hover:text-ink"
+              title="清空搜索"
+              aria-label="清空搜索"
+              onClick={() => setSearch("")}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </div>
         <Segmented
+          variant="soft"
           value={filter}
           onChange={setFilter}
           options={[
@@ -261,6 +323,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
         />
         {/* 展示形态切换：只影响展开区，两个视图共用同一份数据与折叠状态 */}
         <Segmented
+          variant="soft"
           value={viewMode}
           onChange={setViewMode}
           options={[
@@ -288,11 +351,23 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
         {result && groups.length === 0 && (
           <EmptyState
             icon="shield"
-            title={result.totalConflicts === 0 ? "没有检测到冲突" : "当前筛选下没有冲突"}
+            title={
+              result.totalConflicts === 0
+                ? "没有检测到冲突"
+                : searching && searchedGroups.length === 0
+                  ? "没有找到匹配的冲突"
+                  : searching
+                    ? "当前筛选下没有匹配的冲突"
+                    : "当前筛选下没有冲突"
+            }
             desc={
               result.totalConflicts === 0
                 ? "当前 Mod 组合很干净，没有被多个 Mod 重复提供的文件。"
-                : "切换到「全部」查看其他严重级别的冲突。"
+                : searching && searchedGroups.length === 0
+                  ? "换个关键词试试，支持搜索 Mod 名称、VPK 文件名、冲突文件与目录名。"
+                  : searching
+                    ? "切换到「全部」或更换冲突级别查看匹配结果。"
+                    : "切换到「全部」查看其他严重级别的冲突。"
             }
           />
         )}
@@ -302,7 +377,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
             const key = groupKey(group);
             const open = expanded.has(key);
             const style = SEVERITY_STYLE[group.severity] ?? SEVERITY_STYLE.info;
-            const preview = group.files.slice(0, PREVIEW_COUNT).join("  ·  ");
+            const previewFiles = group.files.slice(0, PREVIEW_COUNT);
             return (
               <div
                 key={key}
@@ -343,7 +418,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                             title={vpk.path}
                           >
                             <span className="truncate text-[10.5px] text-dim">
-                              {vpk.title || vpk.name}
+                              <HighlightText text={vpk.title || vpk.name} terms={searchTerms} />
                             </span>
                             {vpk.location === "workshop" && (
                               <em className="shrink-0 text-[9px] not-italic text-[var(--violet)]">工坊</em>
@@ -360,7 +435,12 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                       {group.files.length > 0 && (
                         <span className="mt-0.5 flex min-w-0 items-baseline gap-1.5">
                           <span className="truncate font-mono text-[10.5px] text-faint" title={group.files.join("\n")}>
-                            {preview}
+                            {previewFiles.map((file, index) => (
+                              <span key={file}>
+                                {index > 0 ? "  ·  " : ""}
+                                <HighlightText text={file} terms={searchTerms} />
+                              </span>
+                            ))}
                           </span>
                           {group.fileCount > PREVIEW_COUNT && (
                             <span className="shrink-0 font-mono text-[10.5px] text-faint/70">
@@ -421,6 +501,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                     {viewMode === "tree" ? (
                       <ConflictFileTree
                         files={group.files}
+                        highlightTerms={searchTerms}
                         onOpenFile={(file) => setFileTarget({ group, file })}
                       />
                     ) : (
@@ -442,7 +523,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
                                 </span>
                               )}
                               <span className="min-w-0 flex-1 font-mono text-[11px] leading-[1.6] break-all text-dim">
-                                {file}
+                                <HighlightText text={file} terms={searchTerms} />
                               </span>
                               {/* 所有文件都可打开：文本可编辑保存，模型/贴图/音频等复用 VPK 浏览页的预览能力 */}
                               <GlassButton
@@ -498,6 +579,7 @@ export function ConflictPanel({ onNotify, active = true }: Props) {
       {modsGroup && (
         <ConflictModsDialog
           group={modsGroup}
+          highlightTerms={searchTerms}
           onClose={() => setModsGroup(null)}
           onNotify={onNotify}
           onChanged={() => {

@@ -1761,6 +1761,112 @@ input.checkbox:disabled {
   animation: popup-backdrop-in 0.2s ease-out backwards;
 }
 
+/* 下拉选择 / 菜单浮层：从触发按钮一侧轻微下滑并淡入，选项逐条错峰浮现。
+   不做整块缩放，文字始终按最终尺寸渲染，展开过程更稳、更有层次；
+   向上展开时位移方向翻转。 */
+@keyframes popover-in-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes popover-in-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes popover-out-down {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+@keyframes popover-out-up {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+}
+
+/* 列表项依次浮现：小幅度上移 + 淡入，延迟由内联 --popover-delay 控制并封顶 */
+@keyframes popover-item-in-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes popover-item-in-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.select-popover {
+  animation: popover-in-down 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.select-popover[data-placement="up"] {
+  animation-name: popover-in-up;
+}
+
+.select-popover-item {
+  animation: popover-item-in-down 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: var(--popover-delay, 0ms);
+}
+
+.select-popover[data-placement="up"] .select-popover-item {
+  animation-name: popover-item-in-up;
+}
+
+.select-popover[data-closing="true"] {
+  pointer-events: none;
+  animation: popover-out-down 0.13s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.select-popover[data-placement="up"][data-closing="true"] {
+  animation-name: popover-out-up;
+}
+
+:root[data-motion="reduced"] .select-popover,
+:root[data-motion="reduced"] .select-popover-item {
+  animation: none;
+}
+
+/* 减少动效时收起不播放过渡，立即隐藏，避免浮层停在关闭态等待计时器卸载 */
+:root[data-motion="reduced"] .select-popover[data-closing="true"] {
+  opacity: 0;
+}
+
 /* 编辑器放大：占满 WebView 内容区，去掉弹窗边缘留白、圆角与投影。
    使用 dvh 兼容窗口高度变化，旧 WebView 回退到 vh。 */
 .modal-backdrop-maximized {
@@ -2564,47 +2670,45 @@ input.checkbox:disabled {
   transform: none;
 }
 
-/* 游戏目录快捷切换浮层：贴着触发胶囊的一侧轻微缩放 + 位移淡入，收起反向淡出。
-   浮层常驻挂载，靠 data-open 切换状态，保证关闭过渡能完整播完。 */
+/* 游戏目录快捷切换浮层：与下拉选择器共用同一套展开语言——从触发胶囊一侧轻微下滑并淡入，
+   无整块缩放，条目错峰入场；收起时快速回缩淡出。浮层常驻挂载，靠 data-open 驱动过渡。 */
 .game-dir-panel {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform-origin: top right;
-  transform: translate3d(0, -8px, 0) scale(0.96);
+  transform: translate3d(0, -8px, 0);
   transition:
-    opacity 0.16s ease,
-    transform 0.2s cubic-bezier(0.4, 0, 1, 1),
-    visibility 0s linear 0.2s;
+    opacity 0.12s ease,
+    transform 0.17s cubic-bezier(0.4, 0, 1, 1),
+    visibility 0s linear 0.17s;
 }
 
-/* 下方空间不足时浮层向上展开，缩放原点与滑入方向同步翻转 */
+/* 下方空间不足时浮层向上展开，滑入方向同步翻转 */
 .game-dir-panel[data-placement="up"] {
-  transform-origin: bottom right;
-  transform: translate3d(0, 8px, 0) scale(0.96);
+  transform: translate3d(0, 8px, 0);
 }
 
 .game-dir-panel[data-open="true"] {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: translate3d(0, 0, 0) scale(1);
+  transform: translate3d(0, 0, 0);
   transition:
     opacity 0.18s ease,
-    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
     visibility 0s linear 0s;
 }
 
 /* 目录条目依次错峰入场，形成从触发按钮向下铺开的层次感 */
 .game-dir-panel[data-open="true"] .game-dir-item {
-  animation: game-dir-item-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: game-dir-item-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   animation-delay: var(--dir-delay, 0ms);
 }
 
 @keyframes game-dir-item-in {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-5px);
   }
   to {
     opacity: 1;
@@ -2612,7 +2716,7 @@ input.checkbox:disabled {
   }
 }
 
-/* 减少动效时：直接切换显示状态，不播放缩放淡入与条目错峰动画 */
+/* 减少动效时：直接切换显示状态，不播放滑入淡出与条目错峰动画 */
 :root[data-motion="reduced"] .game-dir-panel,
 :root[data-motion="reduced"] .game-dir-panel[data-open="true"] {
   transition: none;

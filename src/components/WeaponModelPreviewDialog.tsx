@@ -16,7 +16,7 @@ import { EmptyState, Modal } from "./ui";
 import { VpkModelViewer } from "./VpkModelViewer";
 
 /* ============================================================
-   枪皮模型预览弹窗
+   Mod 模型预览弹窗
    所属层：前端组件层。
    数据流：Mod 文件名 → /api/v1/mods/vpk/entries 取文件清单 → 筛选 models/ 下 .mdl →
            /api/v1/mods/vpk/model 解析元信息 → VpkModelViewer 复用现有 3D 预览能力。
@@ -249,12 +249,12 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
           : "";
       const desc = contentState.content.truncated
         ? `该 Mod 文件过多，文件清单被截断，未找到可预览的模型；可打开 VPK 浏览页确认。${externalHint}`
-        : `该 Mod 没有 .mdl 模型文件，可能只替换了贴图 / 材质（.vtf / .vmt），或不是枪械类 Mod。${externalHint}`;
+        : `该 Mod 没有 .mdl 模型文件，可能只替换了贴图 / 材质（.vtf / .vmt），或不是包含模型的 Mod。${externalHint}`;
       return (
         <div className="grid min-h-[320px] place-items-center">
           <EmptyState
             icon="box"
-            title="未发现枪械模型"
+            title="未发现模型文件"
             desc={desc}
             action={
               onOpenVpk ? (
@@ -318,7 +318,7 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
 
   return (
     <Modal
-      title="枪皮模型预览"
+      title="Mod 模型预览"
       subtitle={
         <span className="font-mono text-[10.5px] break-all">
           {displayTitle} · {fileName}

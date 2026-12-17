@@ -238,7 +238,7 @@ export function GameDirQuickSwitch({
                         void choose(entry.path);
                       }}
                       title={entry.path}
-                      style={{ "--dir-delay": `${Math.min(index * 18, 110)}ms` } as CSSProperties}
+                      style={{ "--dir-delay": `${12 + Math.min(index, 6) * 10}ms` } as CSSProperties}
                       className={cx(
                         "game-dir-item flex w-full items-start gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors",
                         isCurrent

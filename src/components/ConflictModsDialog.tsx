@@ -7,6 +7,7 @@ import {
 } from "../api";
 import { ModDetailDialog } from "./ModDetailDialog";
 import { Icon } from "./Icon";
+import { HighlightText } from "./HighlightText";
 import { Modal, RowAction } from "./ui";
 
 /* ============================================================
@@ -20,6 +21,8 @@ interface Props {
   onNotify: (msg: string) => void;
   /** 条目状态变化后通知外层：关闭弹窗并重新检测冲突 */
   onChanged: () => void;
+  /** 当前搜索关键词：在 Mod 名称与 VPK 文件名中高亮命中片段 */
+  highlightTerms?: string[];
 }
 
 /** 进行中的操作，用于按钮文案与禁用 */
@@ -31,7 +34,13 @@ const LOCATION_BADGE: Record<"root" | "workshop", { label: string; className: st
   root: { label: "本地", className: "badge badge-local" },
 };
 
-export function ConflictModsDialog({ group, onClose, onNotify, onChanged }: Props) {
+export function ConflictModsDialog({
+  group,
+  onClose,
+  onNotify,
+  onChanged,
+  highlightTerms = [],
+}: Props) {
   const [detailFile, setDetailFile] = useState<string | null>(null);
   const [busy, setBusy] = useState<BusyAction | null>(null);
 
@@ -90,7 +99,7 @@ export function ConflictModsDialog({ group, onClose, onNotify, onChanged }: Prop
                       className="truncate text-[12px] font-medium text-ink"
                       title={vpk.title || vpk.name}
                     >
-                      {vpk.title || vpk.name}
+                      <HighlightText text={vpk.title || vpk.name} terms={highlightTerms} />
                     </span>
                     <span className={`${badge.className} shrink-0`}>{badge.label}</span>
                   </span>
@@ -98,7 +107,7 @@ export function ConflictModsDialog({ group, onClose, onNotify, onChanged }: Prop
                     className="mt-0.5 block truncate font-mono text-[10.5px] text-faint"
                     title={vpk.path}
                   >
-                    {vpk.name}
+                    <HighlightText text={vpk.name} terms={highlightTerms} />
                   </span>
                 </span>
                 {/* 行内操作与 Mod 库一致：详情常驻；本地可禁用，工坊先转移 */}
