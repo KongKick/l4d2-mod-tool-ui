@@ -2371,3 +2371,147 @@ export function getUpdateProgress(): Promise<UpdateProgress> {
 export function cancelUpdateDownload(): Promise<boolean> {
   return apiPost<boolean>("/api/v1/update/download/cancel", {});
 }
+
+/* ============================================================
+   AI 智能体（后端 AgentServiceController）
+   接口：/api/v1/queryAiAgentConfigList、/createSession、/chat、/chatStream
+   ============================================================ */
+
+/** 智能体配置项；对应 AiAgentConfigResponseDTO */
+export interface AgentConfigItem {
+  agentId: string;
+  agentName: string;
+  /** 智能体描述；后端可能返回 null */
+  agentDesc?: string | null;
+}
+
+/** 对话请求体；对应 ChatRequestDTO */
+export interface AgentChatPayload {
+  agentId: string;
+  userId: string;
+  sessionId?: string;
+  message: string;
+}
+
+/** 查询已装配的智能体列表；后端 data 为空（数据为空）时返回空数组 */
+export async function queryAiAgentConfigList(): Promise<AgentConfigItem[]> {
+  const list = await apiGet<AgentConfigItem[] | null>("/api/v1/queryAiAgentConfigList");
+  return list ?? [];
+}
+
+/**
+ * 创建会话并返回 sessionId。
+ *
+ * <p>注意：后端 createSession 以 userId 为键复用会话（同一 userId 重复调用返回同一个 sessionId），
+ * 前端要“新建会话”需要换一个新的 userId。
+ */
+export async function createAgentSession(agentId: string, userId: string): Promise<string> {
+  const data = await apiPost<{ sessionId: string } | null>("/api/v1/createSession", {
+    agentId,
+    userId,
+  });
+  if (!data?.sessionId) throw new ApiError("后端未返回会话 ID");
+  return data.sessionId;
+}
+
+/** 普通（非流式）对话：一次返回完整回复文本 */
+export async function chatAgent(payload: AgentChatPayload): Promise<string> {
+  const data = await apiPost<{ content?: string | null } | null>("/api/v1/chat", payload);
+  return data?.content ?? "";
+}
+
+/** 流式对话 SSE 数据帧类型：thinking=思考过程增量，content=正式回答增量，done=结束，error=错误 */
+export interface AgentStreamEvent {
+  type: "thinking" | "content" | "done" | "error";
+  delta?: string;
+  message?: string;
+}
+
+/**
+ * 流式对话：POST /api/v1/chatStream。
+ *
+ * <p>后端通过 SSE 帧逐条推送：`data: {"type":"thinking|content|done|error","delta":"...","message":"..."}\n\n`。
+ * thinking 与 content 分别累加，前端据此把「思考过程」与正式回答分开展示；error 帧按 ApiError 抛出。
+ * 若请求在建立流之前就被 Spring 拦截（如参数解析失败），会走普通 JSON 响应，这里按 ApiResult 解析并抛 ApiError。
+ *
+ * @param payload 对话请求体（sessionId 必填，需先调用 createAgentSession）
+ * @param onEvent 收到增量/结束事件时回调
+ * @param signal 中止信号；中止时 fetch/read 会抛 AbortError，由调用方识别
+ */
+export async function chatAgentStream(
+  payload: AgentChatPayload,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/v1/chatStream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) throw new ApiError(`流式对话请求失败（HTTP ${res.status}）`);
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    const result: ApiResult<unknown> = await res.json();
+    if (result.code !== "0000") throw new ApiError(result.info || "流式对话失败");
+    return;
+  }
+  if (!res.body) throw new ApiError("当前环境不支持流式读取响应体");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let dataLines: string[] = [];
+
+  const flushEvent = () => {
+    if (dataLines.length === 0) return;
+    const raw = dataLines.join("\n");
+    dataLines = [];
+    if (!raw.trim()) return;
+    let event: AgentStreamEvent;
+    try {
+      event = JSON.parse(raw) as AgentStreamEvent;
+    } catch {
+      return;
+    }
+    if (!event || typeof event.type !== "string") return;
+    if (event.type === "done") return;
+    if (event.type === "error") {
+      throw new ApiError(event.message || "流式对话失败");
+    }
+    onEvent(event);
+  };
+
+  const consumeText = (text: string) => {
+    buffer += text;
+    let lineEnd = buffer.indexOf("\n");
+    while (lineEnd >= 0) {
+      const line = buffer.slice(0, lineEnd).replace(/\r$/, "");
+      buffer = buffer.slice(lineEnd + 1);
+      if (line === "") {
+        flushEvent();
+      } else if (line.startsWith("data:")) {
+        // SSE 规范：冒号后最多去掉一个可选空格
+        dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+      lineEnd = buffer.indexOf("\n");
+    }
+  };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.length > 0) consumeText(decoder.decode(value, { stream: true }));
+    }
+    // 冲掉解码器内部可能残留的半个多字节字符
+    const tail = decoder.decode();
+    if (tail) consumeText(tail);
+    // 处理末尾没有换行的残留行/帧
+    if (buffer) consumeText("\n");
+    flushEvent();
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -16,6 +16,7 @@ import { RecyclePanel } from "./components/RecyclePanel";
 import { WorkshopPanel } from "./components/WorkshopPanel";
 import { DownloadPanel } from "./components/DownloadPanel";
 import { ToolboxPanel } from "./components/ToolboxPanel";
+import { AgentPanel } from "./components/AgentPanel";
 import { AboutPanel } from "./components/AboutPanel";
 import { ThemePanel } from "./components/ThemePanel";
 import { Toast, type ToastPayload } from "./components/Toast";
@@ -43,6 +44,7 @@ type View =
   | "conflicts"
   | "recycle"
   | "tools"
+  | "agent"
   | "about";
 
 /** 设置页内的二级页面状态：打开/关闭期间两页都保持挂载，避免快照导致玻璃文字重影 */
@@ -66,6 +68,7 @@ const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "conflicts", label: "冲突", caption: "检测重复资源", icon: "alert" },
   { id: "recycle", label: "回收站", caption: "恢复或彻底删除", icon: "trash" },
   { id: "tools", label: "工具箱", caption: "VPK 与诊断工具", icon: "wrench" },
+  { id: "agent", label: "AI 助手", caption: "智能体对话", icon: "sparkle" },
 ];
 
 /**
@@ -141,6 +144,13 @@ const StableToolboxPanel = memo(
   ToolboxPanel,
   (prev, next) => prev.onNotify === next.onNotify,
 );
+const StableAgentPanel = memo(
+  AgentPanel,
+  (prev, next) =>
+    prev.onNotify === next.onNotify &&
+    prev.active === next.active &&
+    prev.onConfigRefresh === next.onConfigRefresh,
+);
 
 /** 「关于」不进导航栏，只从设置页进入，但标题区仍需要它的标题文案 */
 const ABOUT_TAB: { id: View; label: string; caption: string; icon: IconName } = {
@@ -154,10 +164,12 @@ const ABOUT_TAB: { id: View; label: string; caption: string; icon: IconName } = 
 const GAME_VIEWS: View[] = ["launch", "mods"];
 const RESOURCE_VIEWS: View[] = ["snapshots", "servers", "workshop", "downloads"];
 const MAINTAIN_VIEWS: View[] = ["conflicts", "recycle", "tools"];
+const AI_VIEWS: View[] = ["agent"];
 const SECTIONS: SidebarSection[] = [
   { title: "游戏", items: TABS.filter((tab) => GAME_VIEWS.includes(tab.id)) },
   { title: "资源", items: TABS.filter((tab) => RESOURCE_VIEWS.includes(tab.id)) },
   { title: "维护", items: TABS.filter((tab) => MAINTAIN_VIEWS.includes(tab.id)) },
+  { title: "智能", items: TABS.filter((tab) => AI_VIEWS.includes(tab.id)) },
 ];
 function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -400,6 +412,32 @@ function App() {
     }
     setConfig((prev) => (prev ? { ...prev, ...patch } : prev));
   }
+
+  /**
+   * 重新拉取整份本地工具配置。
+   *
+   * <p>AI 助手会通过 MCP 工具直接写后端配置（saveGameDir / updateConfig 等），
+   * 前端内存里的 config 只有手动切换时才会更新，所以每轮对话结束后调用这里同步。
+   * 目录发生变化时与手动切换走同样的清理逻辑：清空已访问页缓存并刷新 Mod 库。
+   */
+  const reloadConfig = useCallback(async () => {
+    try {
+      const next = await apiGet<AppConfig>("/api/v1/toolConfig");
+      if (!next) return;
+      const prev = configRef.current;
+      const dirChanged =
+        prev === null ||
+        (next.gameDir ?? "") !== (prev.gameDir ?? "") ||
+        (next.addonDir ?? "") !== (prev.addonDir ?? "");
+      setConfig(next);
+      if (dirChanged && prev !== null) {
+        setVisitedPages([]);
+        setRefreshKey((k) => k + 1);
+      }
+    } catch {
+      // 静默失败：不打断对话，下一次手动操作仍会正常刷新配置
+    }
+  }, []);
 
   /**
    * 页面标题右侧的游戏目录下拉选择。
@@ -847,6 +885,8 @@ function App() {
             onNotify={notify}
             onChanged={() => setRefreshKey((k) => k + 1)}
           />
+        ) : page === "agent" ? (
+          <StableAgentPanel onNotify={notify} active={active} onConfigRefresh={reloadConfig} />
         ) : null}
       </div>
     );
