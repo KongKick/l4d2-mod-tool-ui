@@ -514,7 +514,7 @@ export function ServerPanel({ onNotify, active = true }: Props) {
       { id: "copySelectedLiveNames", label: `复制选中实际名称（${selected.size}）`, icon: "copy" },
       "divider",
       { id: "copySelected", label: `复制选中配置（${selected.size}）`, icon: "share" },
-      { id: "exportSelected", label: `导出选中配置（${selected.size}）`, icon: "download", disabled: exportBusy },
+      { id: "exportSelected", label: `导出选中配置（${selected.size}）`, icon: "export", disabled: exportBusy },
       "divider",
       { id: "batchDelete", label: `批量删除（${selected.size}）`, icon: "trash", tone: "danger", disabled: batchBusy },
     ];
@@ -655,7 +655,7 @@ export function ServerPanel({ onNotify, active = true }: Props) {
                     : "把全部收藏导出为 JSON 文件"
                 }
               >
-                <Icon name="download" size={13} />
+                <Icon name="export" size={13} />
                 {exportBusy ? "导出中…" : selected.size > 0 ? "导出选中配置" : "导出全部配置"}
               </GlassButton>
               {/* 导入合并为一个下拉按钮：粘贴 / 文件两种来源 */}
@@ -702,7 +702,7 @@ export function ServerPanel({ onNotify, active = true }: Props) {
 
         {/* 搜索 + 数据管理 + 添加：搜索只过滤收藏列表；导入导出与列表筛选互不影响 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-          <div className="relative min-w-[180px] flex-1">
+          <div className="relative min-w-[180px] flex-1 2xl:max-w-[560px]">
             <Icon
               name="search"
               size={13}

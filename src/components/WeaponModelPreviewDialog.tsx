@@ -213,7 +213,7 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
   function renderContentPanel() {
     if (contentState.status === "loading") {
       return (
-        <div className="grid min-h-[320px] place-items-center">
+        <div className={cx("grid min-h-[320px] place-items-center", maximized && "h-full flex-1")}>
           <div className="flex flex-col items-center gap-2 text-faint">
             <Icon name="refresh" size={20} className="animate-spin text-[var(--accent)]" />
             <span className="text-[11.5px]">正在读取 Mod 内的模型清单…</span>
@@ -223,7 +223,7 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
     }
     if (contentState.status === "error") {
       return (
-        <div className="grid min-h-[320px] place-items-center">
+        <div className={cx("grid min-h-[320px] place-items-center", maximized && "h-full flex-1")}>
           <EmptyState
             icon="alert"
             title="读取 Mod 内容失败"
@@ -251,7 +251,7 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
         ? `该 Mod 文件过多，文件清单被截断，未找到可预览的模型；可打开 VPK 浏览页确认。${externalHint}`
         : `该 Mod 没有 .mdl 模型文件，可能只替换了贴图 / 材质（.vtf / .vmt），或不是包含模型的 Mod。${externalHint}`;
       return (
-        <div className="grid min-h-[320px] place-items-center">
+        <div className={cx("grid min-h-[320px] place-items-center", maximized && "h-full flex-1")}>
           <EmptyState
             icon="box"
             title="未发现模型文件"
@@ -270,20 +270,26 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
     }
     if (previewState.status === "loading" || previewState.status === "idle") {
       return (
-        <div className="space-y-2 animate-pulse">
-          <div className="h-4 w-1/2 rounded bg-[var(--card-bg-soft)]" />
-          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
+        <div className={cx("animate-pulse", maximized ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2")}>
+          <div className="h-4 w-1/2 shrink-0 rounded bg-[var(--card-bg-soft)]" />
+          <div className="grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
             {Array.from({ length: 6 }).map((_, index) => (
               <div key={index} className="h-11 rounded-[7px] bg-[var(--card-bg-soft)]" />
             ))}
           </div>
-          <div className="h-[420px] rounded-[8px] bg-[var(--card-bg-soft)]" />
+          {/* 最大化时占位块同步改为 flex-1，避免加载中矮一截、加载完突然长高 */}
+          <div
+            className={cx(
+              "rounded-[8px] bg-[var(--card-bg-soft)]",
+              maximized ? "min-h-[420px] flex-1" : "h-[420px]",
+            )}
+          />
         </div>
       );
     }
     if (previewState.status === "error") {
       return (
-        <div className="grid min-h-[300px] place-items-center">
+        <div className={cx("grid min-h-[300px] place-items-center", maximized && "h-full flex-1")}>
           <EmptyState
             icon="alert"
             title="模型解析失败"
@@ -306,6 +312,7 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
       <VpkModelViewer
         key={`${fileName}:${selectedPath}:${previewReloadKey}:${previewState.preview.path}`}
         preview={previewState.preview}
+        fill={maximized}
         loadMesh={() =>
           fetchVpkModelMesh(
             getVpkModelMeshUrl(fileName, previewState.preview.path || selectedPath || ""),
@@ -352,7 +359,7 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
         >
           <aside
             aria-label="模型列表"
-            className="flex max-h-[150px] shrink-0 flex-col overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] sm:max-h-none sm:w-[204px] lg:w-[220px]"
+            className="flex max-h-[150px] shrink-0 flex-col overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--card-bg-soft)] sm:max-h-none sm:w-[204px] lg:w-[220px] 2xl:w-[272px]"
           >
             <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
               <Icon name="box" size={12} className="shrink-0 text-faint" />
@@ -460,7 +467,12 @@ export function WeaponModelPreviewDialog({ fileName, title, onClose, onOpenVpk }
           </div>
         </div>
       ) : (
-        <div className="rounded-[var(--radius)] border border-line bg-[var(--inset)]">
+        <div
+          className={cx(
+            "rounded-[var(--radius)] border border-line bg-[var(--inset)]",
+            maximized && "flex min-h-0 flex-1 flex-col",
+          )}
+        >
           {renderContentPanel()}
         </div>
       )}

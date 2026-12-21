@@ -8,26 +8,37 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   applyAgentConfig,
+  exportAgentConfigFile,
+  exportAgentConfigText,
   getAgentConfig,
   getAgentConfigOptions,
+  importAgentConfigFile,
+  importAgentConfigText,
   listAgentConfigs,
   saveAgentConfig,
   saveAgentCustomConfig,
   setAgentConfigEnabled,
   type AgentConfigData,
   type AgentConfigDetail,
+  type AgentConfigExportFormat,
+  type AgentConfigImportResult,
   type AgentConfigOptions,
   type AgentConfigSummary,
+  type AgentSubAgentConfig,
   type AgentToolMcp,
+  type AgentWorkflowConfig,
   type McpServiceOption,
 } from "../api";
 import { AgentAdvancedEditor } from "./AgentAdvancedEditor";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
 import { ConfirmDialog } from "./ui";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
+import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
 import { prefersReducedMotion } from "../lib/motion";
 
@@ -50,6 +61,164 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "tools", label: "内置 MCP 工具" },
   { key: "advanced", label: "高级配置" },
 ];
+
+/** 导出下拉菜单：前三项顺序与用户约定保持一致，复制 JSON 与其它格式之间加分隔线 */
+const EXPORT_MENU_ENTRIES: ContextMenuEntry[] = [
+  { id: "exportJson", label: "导出配置", icon: "export" },
+  { id: "copyJson", label: "复制配置", icon: "copy" },
+  "divider",
+  { id: "exportYaml", label: "导出 YAML", icon: "code" },
+  { id: "exportDraw", label: "导出 draw", icon: "grid" },
+];
+
+const IMPORT_MENU_ENTRIES: ContextMenuEntry[] = [
+  { id: "importClipboard", label: "复制导入", icon: "copy" },
+  { id: "importJson", label: "导入 JSON", icon: "import" },
+  { id: "importYaml", label: "导入 YAML", icon: "code" },
+  { id: "importDraw", label: "导入 draw JSON", icon: "grid" },
+];
+
+type ImportFileFormat = "json" | "yaml" | "draw";
+
+const IMPORT_FILE_META: Record<
+  ImportFileFormat,
+  {
+    sourceLabel: string;
+    dialogTitle: string;
+    filterName: string;
+    extensions: string[];
+    accept: string;
+  }
+> = {
+  json: {
+    sourceLabel: "JSON 文件",
+    dialogTitle: "选择智能体配置 JSON 文件",
+    filterName: "JSON 配置",
+    extensions: ["json"],
+    accept: ".json,application/json",
+  },
+  yaml: {
+    sourceLabel: "YAML 文件",
+    dialogTitle: "选择智能体配置 YAML 文件",
+    filterName: "YAML 配置",
+    extensions: ["yaml", "yml"],
+    accept: ".yaml,.yml,application/yaml,text/yaml",
+  },
+  draw: {
+    sourceLabel: "draw JSON 文件",
+    dialogTitle: "选择 draw 拓扑 JSON 文件",
+    filterName: "draw 拓扑 JSON",
+    extensions: ["json"],
+    accept: ".json,application/json",
+  },
+};
+
+/** 浏览器开发环境的文件选择兜底；桌面端仍走 Tauri open 对话框 + 后端读文件 */
+function pickTextFileInBrowser(accept: string): Promise<{ name: string; text: string } | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.style.display = "none";
+    let settled = false;
+    let focusTimer: number | null = null;
+
+    const cleanup = () => {
+      settled = true;
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+      window.removeEventListener("focus", handleFocus);
+      input.remove();
+    };
+    const finish = (value: { name: string; text: string } | null) => {
+      if (settled) return;
+      cleanup();
+      resolve(value);
+    };
+    const handleFocus = () => {
+      // 部分浏览器取消文件选择不会触发 cancel 事件，用窗口重新聚焦兜底判断
+      focusTimer = window.setTimeout(() => {
+        if (!settled && !input.files?.length) finish(null);
+      }, 400);
+    };
+
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (!file) {
+        finish(null);
+        return;
+      }
+      file
+        .text()
+        .then((text) => finish({ name: file.name, text }))
+        .catch(() => finish(null));
+    });
+    input.addEventListener("cancel", () => finish(null));
+    window.addEventListener("focus", handleFocus, { once: true });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+const EXPORT_FILE_META: Record<
+  AgentConfigExportFormat,
+  {
+    actionLabel: string;
+    dialogTitle: string;
+    fileNameSuffix: string;
+    filterName: string;
+    extensions: string[];
+    mime: string;
+  }
+> = {
+  json: {
+    actionLabel: "配置 JSON",
+    dialogTitle: "导出智能体配置",
+    fileNameSuffix: "json",
+    filterName: "JSON 配置",
+    extensions: ["json"],
+    mime: "application/json;charset=utf-8",
+  },
+  yaml: {
+    actionLabel: "配置 YAML",
+    dialogTitle: "导出 YAML 配置",
+    fileNameSuffix: "yaml",
+    filterName: "YAML 配置",
+    extensions: ["yaml", "yml"],
+    mime: "application/yaml;charset=utf-8",
+  },
+  draw: {
+    actionLabel: "draw 拓扑 JSON",
+    dialogTitle: "导出 draw 拓扑 JSON",
+    fileNameSuffix: "draw.json",
+    filterName: "draw 拓扑 JSON",
+    extensions: ["json"],
+    mime: "application/json;charset=utf-8",
+  },
+};
+
+/** 导出文件名主干：优先用 appName，去掉 Windows 文件名非法字符 */
+function exportFileBaseName(agentId: string, config: AgentConfigData | null): string {
+  const raw = (config?.appName ?? "").trim() || agentId.trim() || "agent-config";
+  const safe = raw
+    .replace(/[\\/:*?"<>|]+/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/^\.+|\.+$/g, "");
+  return safe || "agent-config";
+}
+
+/** 浏览器开发环境下的兜底下载；桌面端仍走保存对话框 + 后端写文件 */
+function downloadTextInBrowser(fileName: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 const AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** YAML 只读配置的敏感字段占位（Base URL、模型名称） */
@@ -215,9 +384,19 @@ function ToggleSwitchRow({
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+function Field({
+  label,
+  hint,
+  className,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
-    <label className="block">
+    <label className={cx("block", className)}>
       <span className="mb-1 block text-[11.5px] font-medium text-dim">{label}</span>
       {children}
       {hint && <span className="mt-1 block text-[10.5px] leading-relaxed text-faint">{hint}</span>}
@@ -250,6 +429,10 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportMenu, setExportMenu] = useState<{ x: number; y: number } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMenu, setImportMenu] = useState<{ x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** 放弃未保存修改的确认弹窗：记录待执行动作，用户确认后才真正丢弃修改并继续 */
   const [discardConfirm, setDiscardConfirm] = useState<{
@@ -655,6 +838,329 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     }
   }
 
+  /** 打开导出下拉：导出权威的已保存配置，有未保存修改时先要求保存，避免导出的内容与页面不一致 */
+  function openExportMenu(anchor: HTMLElement) {
+    if (isNew || !detail || !selectedId || exporting || importing) return;
+    if (dirty) {
+      onNotify("当前有未保存修改，请先保存后再导出");
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    // 菜单宽 208px，按按钮右边缘对齐，避免靠右的按钮把菜单顶出视口
+    setImportMenu(null);
+    setExportMenu({ x: rect.right - 208, y: rect.bottom + 8 });
+  }
+
+  async function handleExportSelect(actionId: string) {
+    if (isNew || !detail || !selectedId || exporting) return;
+    if (dirty) {
+      onNotify("当前有未保存修改，请先保存后再导出");
+      return;
+    }
+    if (actionId === "copyJson") {
+      await handleCopyConfigJson();
+      return;
+    }
+    if (actionId === "exportJson") {
+      await handleExportConfigFile("json");
+      return;
+    }
+    if (actionId === "exportYaml") {
+      await handleExportConfigFile("yaml");
+      return;
+    }
+    if (actionId === "exportDraw") {
+      await handleExportConfigFile("draw");
+    }
+  }
+
+  /** 复制配置：从后端取已保存配置的 JSON 文本写入剪贴板 */
+  async function handleCopyConfigJson() {
+    if (!selectedId || exporting) return;
+    setExporting(true);
+    try {
+      const text = await exportAgentConfigText(selectedId, "json");
+      await writeClipboardText(text);
+      if (!mountedRef.current) return;
+      onNotify("已复制智能体配置 JSON 到剪贴板");
+    } catch (e) {
+      if (!mountedRef.current) return;
+      onNotify("复制配置失败：" + errorText(e));
+    } finally {
+      if (mountedRef.current) setExporting(false);
+    }
+  }
+
+  /** 导出文件：桌面端弹保存对话框并由后端写入；浏览器开发环境用 Blob 下载兜底 */
+  async function handleExportConfigFile(format: AgentConfigExportFormat) {
+    if (!selectedId || exporting) return;
+    const meta = EXPORT_FILE_META[format];
+    const fileName = `${exportFileBaseName(selectedId, config)}.${meta.fileNameSuffix}`;
+    setExporting(true);
+    try {
+      if (!("__TAURI_INTERNALS__" in window)) {
+        const content = await exportAgentConfigText(selectedId, format);
+        downloadTextInBrowser(fileName, content, meta.mime);
+        if (mountedRef.current) onNotify(`已下载 ${meta.actionLabel}：${fileName}`);
+        return;
+      }
+      const target = await save({
+        title: meta.dialogTitle,
+        defaultPath: fileName,
+        filters: [{ name: meta.filterName, extensions: meta.extensions }],
+      });
+      if (!target) return;
+      const written = await exportAgentConfigFile(selectedId, target, format);
+      if (mountedRef.current) onNotify(`已导出 ${meta.actionLabel} → ${written}`);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      onNotify("导出失败：" + errorText(e));
+    } finally {
+      if (mountedRef.current) setExporting(false);
+    }
+  }
+
+  /** 打开导入下拉：新建草稿与已保存配置都可用，YAML 只读智能体也可导入为新的自定义草稿 */
+  function openImportMenu(anchor: HTMLElement) {
+    if (importing || saving || applying || toggling || loadingDetail || loadingList) return;
+    const rect = anchor.getBoundingClientRect();
+    setExportMenu(null);
+    setImportMenu({ x: rect.right - 208, y: rect.bottom + 8 });
+  }
+
+  async function handleImportSelect(actionId: string) {
+    if (importing || saving || applying || toggling) return;
+    if (actionId === "importClipboard") {
+      await importFromClipboard();
+      return;
+    }
+    if (actionId === "importJson") {
+      await importFromFile("json");
+      return;
+    }
+    if (actionId === "importYaml") {
+      await importFromFile("yaml");
+      return;
+    }
+    if (actionId === "importDraw") {
+      await importFromFile("draw");
+    }
+  }
+
+  /** 复制导入：读取剪贴板并自动识别 JSON 配置 / YAML 配置 / draw 拓扑 JSON */
+  async function importFromClipboard() {
+    setImporting(true);
+    try {
+      const text = await readClipboardText();
+      if (!text || !text.trim()) {
+        if (mountedRef.current) onNotify("剪贴板为空，请先复制要导入的配置");
+        return;
+      }
+      const result = await importAgentConfigText(text, "auto");
+      if (!mountedRef.current) return;
+      applyImportResult(result, "剪贴板");
+    } catch (e) {
+      if (!mountedRef.current) return;
+      onNotify("导入失败：" + errorText(e));
+    } finally {
+      if (mountedRef.current) setImporting(false);
+    }
+  }
+
+  /** 文件导入：桌面端由 Tauri 选文件、后端读取；浏览器开发环境用 input[type=file] 读取文本后提交解析 */
+  async function importFromFile(format: ImportFileFormat) {
+    const meta = IMPORT_FILE_META[format];
+    setImporting(true);
+    try {
+      let result: AgentConfigImportResult;
+      if ("__TAURI_INTERNALS__" in window) {
+        const picked = await open({
+          multiple: false,
+          title: meta.dialogTitle,
+          filters: [{ name: meta.filterName, extensions: meta.extensions }],
+        });
+        if (!picked || typeof picked !== "string") return;
+        result = await importAgentConfigFile(picked, format);
+      } else {
+        const picked = await pickTextFileInBrowser(meta.accept);
+        if (!picked) return;
+        result = await importAgentConfigText(picked.text, format);
+      }
+      if (!mountedRef.current) return;
+      applyImportResult(result, meta.sourceLabel);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      onNotify("导入失败：" + errorText(e));
+    } finally {
+      if (mountedRef.current) setImporting(false);
+    }
+  }
+
+  /**
+   * 把后端解析结果应用到页面（只改表单，不直接落库）：
+   * - 完整 JSON / YAML：同 ID 的可编辑配置覆盖当前表单，其余情况作为新的自定义草稿载入（ID 被占用时自动分配新 ID）；
+   * - draw 拓扑：仅允许在可编辑表单合并，保留同名子智能体已有系统提示词，导出文件不包含提示词与密钥。
+   */
+  function applyImportResult(result: AgentConfigImportResult, sourceLabel: string) {
+    if (result.format === "draw") {
+      if (readOnly) {
+        onNotify("当前智能体由 YAML 文件配置，拓扑只读；请先新建配置或切换到自定义智能体后再导入 draw JSON");
+        return;
+      }
+      if (!config) return;
+      if ((result.agents?.length ?? 0) === 0 && (result.agentWorkflows?.length ?? 0) === 0) {
+        onNotify("导入内容中没有可用的 draw 拓扑节点");
+        return;
+      }
+      const action = () => applyDrawTopology(result, sourceLabel);
+      if (dirty) {
+        setDiscardConfirm({
+          message: "导入 draw 拓扑会覆盖当前未保存的子智能体、工作流与 Runner 配置，确定继续吗？",
+          confirmText: "覆盖并导入",
+          action,
+        });
+      } else {
+        action();
+      }
+      return;
+    }
+
+    const importedConfig = result.config;
+    if (!importedConfig) {
+      onNotify("导入内容缺少智能体配置");
+      return;
+    }
+    const importedId = (importedConfig.agent?.agentId ?? "").trim();
+    const importIntoCurrent = !isNew && !readOnly && Boolean(selectedId) && importedId === selectedId;
+    const action = () => {
+      if (importIntoCurrent) {
+        applyImportedConfigToCurrent(importedConfig, result.apiKey ?? "", sourceLabel);
+      } else {
+        applyImportedConfigAsNew(importedConfig, result.apiKey ?? "", importedId, sourceLabel);
+      }
+    };
+    if (dirty) {
+      setDiscardConfirm({
+        message: importIntoCurrent
+          ? "导入配置会覆盖当前未保存的修改，确定继续吗？"
+          : "导入配置会放弃当前未保存的修改并创建新配置草稿，确定继续吗？",
+        confirmText: "覆盖并导入",
+        action,
+      });
+    } else {
+      action();
+    }
+  }
+
+  /** 完整配置导入到当前自定义智能体的表单（未保存），保存时沿用当前 selectedId 与版本号 */
+  function applyImportedConfigToCurrent(
+    importedConfig: AgentConfigData,
+    importedApiKey: string,
+    sourceLabel: string,
+  ) {
+    const next = cloneConfig(importedConfig);
+    next.agent = { ...(next.agent ?? {}), agentId: selectedId };
+    if (!next.module) next.module = {};
+    setConfig(next);
+    setApiKey(importedApiKey);
+    setClearApiKey(false);
+    setShowKey(false);
+    setTab("basic");
+    setError(null);
+    setDirty(true);
+    const displayName = (next.agent.agentName ?? "").trim() || selectedId;
+    onNotify(`导入成功（${sourceLabel}）：已载入当前表单（未保存）${displayName}，请检查后保存`);
+  }
+
+  /** 完整配置导入为新的自定义草稿（未保存）；导入 ID 为空或已被占用时分配新 ID */
+  function applyImportedConfigAsNew(
+    importedConfig: AgentConfigData,
+    importedApiKey: string,
+    importedId: string,
+    sourceLabel: string,
+  ) {
+    const next = cloneConfig(importedConfig);
+    const existingIds = new Set(
+      summaries.map((item) => (item.agentId ?? "").trim()).filter(Boolean),
+    );
+    let id = importedId;
+    let reassigned = false;
+    if (!id || existingIds.has(id)) {
+      reassigned = Boolean(importedId) && existingIds.has(importedId);
+      id = nextAgentIdFrom(summaries);
+    }
+    next.agent = { ...(next.agent ?? {}), agentId: id };
+    if (!next.module) next.module = {};
+    setSelectedId("");
+    setIsNew(true);
+    setNewAgentId(id);
+    setDetail(null);
+    setConfig(next);
+    setApiKey(importedApiKey);
+    setClearApiKey(false);
+    setShowKey(false);
+    setTab("basic");
+    setError(null);
+    setDirty(true);
+    const idHint = reassigned
+      ? `；原 ID ${importedId} 已被占用，已分配新 ID ${id}`
+      : `；智能体 ID：${id}`;
+    onNotify(`导入成功（${sourceLabel}）：已创建新配置草稿（未保存）${idHint}，请检查后保存`);
+  }
+
+  /** draw 拓扑合并：替换子智能体、工作流与 Runner；同名子智能体保留原系统提示词 */
+  function applyDrawTopology(result: AgentConfigImportResult, sourceLabel: string) {
+    if (!config) return;
+    const existingByName = new Map<string, AgentSubAgentConfig>();
+    for (const agent of config.module?.agents ?? []) {
+      const name = (agent.name ?? "").trim();
+      if (name && !existingByName.has(name)) existingByName.set(name, agent);
+    }
+    const nextAgents: AgentSubAgentConfig[] = (result.agents ?? []).map((agent) => {
+      const name = (agent.name ?? "").trim();
+      const old = existingByName.get(name);
+      const importedInstruction = agent.instruction ?? "";
+      return {
+        name,
+        instruction: importedInstruction.trim() ? importedInstruction : (old?.instruction ?? ""),
+        description: agent.description ?? old?.description ?? "",
+        outputKey: agent.outputKey ?? old?.outputKey ?? "",
+      };
+    });
+    const nextWorkflows: AgentWorkflowConfig[] = (result.agentWorkflows ?? []).map((workflow) => ({
+      type: workflow.type ?? "sequential",
+      name: (workflow.name ?? "").trim(),
+      description: workflow.description ?? "",
+      maxIterations: workflow.maxIterations ?? 3,
+      subAgents: (workflow.subAgents ?? [])
+        .map((name) => (name ?? "").trim())
+        .filter(Boolean),
+    }));
+    const entryName = (result.entry ?? "").trim();
+    const nextRunner = result.runner ?? (entryName
+      ? { agentName: entryName, pluginNameList: [] }
+      : (config.module?.runner ?? null));
+
+    updateConfig((prev) => ({
+      ...prev,
+      module: {
+        ...(prev.module ?? {}),
+        agents: nextAgents,
+        agentWorkflows: nextWorkflows,
+        runner: nextRunner,
+      },
+    }));
+    setTab("advanced");
+    setError(null);
+    const missingInstruction = nextAgents.filter((agent) => !(agent.instruction ?? "").trim()).length;
+    const missingHint = missingInstruction > 0
+      ? `；${missingInstruction} 个子智能体缺少系统提示词，请补全`
+      : "";
+    onNotify(
+      `导入成功（${sourceLabel}）：已载入 draw 拓扑，${nextAgents.length} 个子智能体、${nextWorkflows.length} 条工作流${missingHint}（未保存）`,
+    );
+  }
+
   const localSelectedNames = useMemo(() => {
     const tools = config?.module?.chatModel?.toolMcpList ?? [];
     return new Set(tools.filter((tool) => isLocalTool(tool)).map(localToolName));
@@ -688,6 +1194,41 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       );
     });
   }, [options.localMcpServices, localSelectedNames, toolSearch]);
+
+  const localCandidateNames = useMemo(
+    () => localToolCandidates.map((service) => service.name),
+    [localToolCandidates],
+  );
+  const allLocalToolsSelected =
+    localCandidateNames.length > 0 &&
+    localCandidateNames.every((name) => localSelectedNames.has(name));
+
+  /** 全选/取消全选当前列表中的内置 MCP 工具（搜索时作用于当前筛选结果） */
+  function toggleAllLocalTools(checked: boolean) {
+    const targetNames = new Set(localCandidateNames);
+    updateConfig((prev) => {
+      const module = prev.module ?? {};
+      const chatModel = module.chatModel ?? {};
+      const list = chatModel.toolMcpList ?? [];
+      const nextList = checked
+        ? [
+            ...list,
+            ...localCandidateNames
+              .filter(
+                (name) =>
+                  !list.some((tool) => isLocalTool(tool) && localToolName(tool) === name),
+              )
+              .map((name) => ({ local: { name } }) as AgentToolMcp),
+          ]
+        : list.filter(
+            (tool) => !(isLocalTool(tool) && targetNames.has(localToolName(tool))),
+          );
+      return {
+        ...prev,
+        module: { ...module, chatModel: { ...chatModel, toolMcpList: nextList } },
+      };
+    });
+  }
 
   function toggleLocalTool(name: string, checked: boolean) {
     updateConfig((prev) => {
@@ -772,6 +1313,38 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
         )}
         {dirty && <span className="text-[10.5px] text-[var(--accent)]">有未保存修改</span>}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {!isNew && detail && (
+            <GlassButton
+              size="sm"
+              variant="ghost"
+              onClick={(event) => openExportMenu(event.currentTarget)}
+              disabled={saving || applying || toggling || loadingDetail || exporting || importing || !selectedId}
+              title={
+                dirty
+                  ? "当前有未保存修改，请先保存后再导出"
+                  : "导出已保存的智能体配置：JSON 文件 / 复制 JSON / YAML / draw 拓扑 JSON"
+              }
+            >
+              <Icon name="export" size={13} />
+              {exporting ? "导出中…" : "导出"}
+              <Icon name="chevron" size={11} className="rotate-90 text-faint" />
+            </GlassButton>
+          )}
+          <GlassButton
+            size="sm"
+            variant="ghost"
+            onClick={(event) => openImportMenu(event.currentTarget)}
+            disabled={saving || applying || toggling || loadingDetail || loadingList || importing || exporting}
+            title={
+              readOnly
+                ? "导入配置：完整 JSON / YAML 将作为新配置草稿载入；draw 拓扑需先新建配置或切换到自定义智能体"
+                : "导入配置：支持复制导入、JSON、YAML 与 draw 拓扑 JSON；导入后先检查再保存"
+            }
+          >
+            <Icon name="import" size={13} />
+            {importing ? "导入中…" : "导入"}
+            <Icon name="chevron" size={11} className="rotate-90 text-faint" />
+          </GlassButton>
           {!isNew && detail && !readOnly && (
             <GlassButton
               size="sm"
@@ -800,7 +1373,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[216px] shrink-0 flex-col border-r border-line bg-[var(--card-bg-soft)]">
+        <aside className="flex w-[216px] shrink-0 flex-col border-r border-line bg-[var(--card-bg-soft)] 2xl:w-[248px]">
           <div className="shrink-0 px-2.5 py-2.5">
             <GlassButton size="xs" variant="glass" className="w-full" onClick={startNew} title="新增一套智能体配置">
               <Icon name="plus" size={12} />
@@ -878,9 +1451,9 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-4" aria-busy={loadingDetail}>
+        <main className="flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-5 py-4" aria-busy={loadingDetail}>
           {error && (
-            <div className="mb-3 rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-[var(--danger)]">
+            <div className="mb-3 w-full rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-[var(--danger)]">
               {error}
             </div>
           )}
@@ -890,12 +1463,12 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
             </div>
           )}
           {optionsError && (
-            <div className="mb-3 rounded-[10px] border border-line px-3 py-2 text-[11px] leading-relaxed text-faint">
+            <div className="mb-3 w-full rounded-[10px] border border-line px-3 py-2 text-[11px] leading-relaxed text-faint">
               {optionsError}（仍可手动编辑高级配置）
             </div>
           )}
           {readOnly && (
-            <div className="mb-3 rounded-[10px] border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] leading-relaxed text-dim">
+            <div className="mb-3 w-full rounded-[10px] border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] leading-relaxed text-dim">
               该智能体由 YAML 文件配置：ID、提示词、appName、子智能体 / 工作流 / Runner 等基础结构只读；「展示名称」「启用状态」「模型接入」、内置 MCP 工具、远程 MCP 与技能可自定义，保存后立即热更新。
             </div>
           )}
@@ -915,10 +1488,12 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
               key={isNew ? "new" : selectedId}
               className={cx(
                 "agent-detail-enter transition-opacity duration-150",
+                // 高级配置标签在宽屏（2xl）下撑满主区高度：拓扑画布纵向铺开，消除最大化后的底部大片留白
+                tab === "advanced" && "2xl:flex 2xl:min-h-0 2xl:flex-1 2xl:flex-col",
                 loadingDetail && "pointer-events-none opacity-55",
               )}
             >
-              <div className="mb-4 flex flex-wrap items-center gap-1 border-b border-line">
+              <div className="mb-4 flex shrink-0 flex-wrap items-center gap-1 border-b border-line">
                 {TABS.map((item) => (
                   <button
                     key={item.key}
@@ -942,13 +1517,15 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                 className={cx(
                   tabSlide === "forward" && "agent-tab-enter-forward",
                   tabSlide === "backward" && "agent-tab-enter-backward",
+                  tab === "advanced" && "2xl:flex 2xl:min-h-0 2xl:flex-1 2xl:flex-col",
                 )}
                 onAnimationEnd={(event) => {
                   if (event.target === event.currentTarget) setTabSlide("none");
                 }}
               >
               {tab === "basic" && (
-                <div className="flex max-w-[640px] flex-col gap-3.5">
+                // 宽屏（2xl）两列铺满详情区，超宽（≥1920，如 2K 最大化）四列一行；普通窗口保持单列 640px 窄表单
+                <div className="grid w-full max-w-[640px] grid-cols-1 gap-3.5 2xl:max-w-none 2xl:grid-cols-2 3xl:grid-cols-4">
                   <Field
                     label="智能体 ID"
                     hint={isNew ? "系统按现有最大数字 ID 自动生成，创建后不可修改" : "主键，创建后不可修改"}
@@ -999,22 +1576,25 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                       }}
                     />
                   </Field>
-                  <ToggleSwitchRow
-                    title="启用该智能体"
-                    desc={
-                      readOnly
-                        ? "YAML 配置的智能体可修改展示名称、启用状态、模型接入、MCP 与技能，切换后立即生效；提示词、appName、子智能体 / 工作流 / Runner 等基础结构需修改 YAML 文件"
-                        : "关闭后将从对话页移除并释放当前运行实例；重新启用并保存后会立即重新装配"
-                    }
-                    checked={Boolean(config.isEnabled)}
-                    disabled={readOnly && (toggling || saving || applying || loadingDetail)}
-                    onChange={(checked) => void handleToggleEnabled(checked)}
-                  />
+                  <div className="2xl:col-span-2 3xl:col-span-4">
+                    <ToggleSwitchRow
+                      title="启用该智能体"
+                      desc={
+                        readOnly
+                          ? "YAML 配置的智能体可修改展示名称、启用状态、模型接入、MCP 与技能，切换后立即生效；提示词、appName、子智能体 / 工作流 / Runner 等基础结构需修改 YAML 文件"
+                          : "关闭后将从对话页移除并释放当前运行实例；重新启用并保存后会立即重新装配"
+                      }
+                      checked={Boolean(config.isEnabled)}
+                      disabled={readOnly && (toggling || saving || applying || loadingDetail)}
+                      onChange={(checked) => void handleToggleEnabled(checked)}
+                    />
+                  </div>
                 </div>
               )}
 
               {tab === "model" && (
-                <div className="flex max-w-[640px] flex-col gap-3.5">
+                // 宽屏两列铺满详情区：第一行「接口地址 + 模型名称」，第二行密钥整行，第三行两条路径并排；超宽（≥1920）第一行三列并排
+                <div className="grid w-full max-w-[640px] grid-cols-1 gap-3.5 2xl:max-w-none 2xl:grid-cols-2 3xl:grid-cols-3">
                   <Field
                     label="模型接口 Base URL"
                     hint={
@@ -1037,7 +1617,19 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                     />
                   </Field>
                   <Field
+                    label="模型名称"
+                    hint={readOnly ? "模型名称来自 YAML 配置，可直接修改覆盖" : undefined}
+                  >
+                    <input
+                      className="field font-mono"
+                      value={config.module?.chatModel?.model ?? ""}
+                      placeholder="例如 deepseek-v4.1-flash"
+                      onChange={(e) => updateChatModel({ model: e.currentTarget.value })}
+                    />
+                  </Field>
+                  <Field
                     label="API Key"
+                    className="2xl:col-span-2 3xl:col-span-1"
                     hint={
                       clearApiKey
                         ? "保存后将清除已保存的密钥"
@@ -1093,7 +1685,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                       )}
                     </div>
                   </Field>
-                  <div className="grid gap-3.5 sm:grid-cols-2">
+                  <div className="grid gap-3.5 sm:grid-cols-2 2xl:col-span-2 3xl:col-span-3">
                     <Field label="Completions 路径" hint={readOnly ? "可直接修改并覆盖 YAML 配置" : undefined}>
                       <input
                         className="field font-mono"
@@ -1111,30 +1703,23 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                       />
                     </Field>
                   </div>
-                  <Field
-                    label="模型名称"
-                    hint={readOnly ? "模型名称来自 YAML 配置，可直接修改覆盖" : undefined}
-                  >
-                    <input
-                      className="field font-mono"
-                      value={config.module?.chatModel?.model ?? ""}
-                      placeholder="例如 deepseek-v4.1-flash"
-                      onChange={(e) => updateChatModel({ model: e.currentTarget.value })}
-                    />
-                  </Field>
                 </div>
               )}
 
               {tab === "prompt" && (
                 readOnly ? (
-                  <div className="max-w-[640px] rounded-[12px] border border-line bg-[var(--card-bg-soft)] px-4 py-8 text-center">
+                  // 脱敏占位卡：不再固定 640px 贴在左上角，而是铺满详情区并让图标与文案居中，窗口放宽 / 最大化时视觉依然完整
+                  <div className="flex min-h-[380px] w-full flex-col items-center justify-center rounded-[12px] border border-line bg-[var(--card-bg-soft)] px-6 py-10 text-center 2xl:min-h-[440px]">
+                    <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-line bg-[var(--card-bg)] text-faint">
+                      <Icon name="eyeOff" size={18} />
+                    </span>
                     <p className="text-[12.5px] font-medium text-ink">系统提示词已脱敏隐藏</p>
-                    <p className="mt-1.5 text-[11.5px] leading-relaxed text-faint">
+                    <p className="mt-1.5 max-w-[420px] text-[11.5px] leading-relaxed text-faint">
                       该智能体由 YAML 文件配置，提示词内容不返回前端、不可查看，也不可修改。
                     </p>
                   </div>
                 ) : (
-                <div className="flex max-w-[820px] flex-col gap-3">
+                <div className="flex w-full max-w-[820px] flex-col gap-3 2xl:max-w-none">
                   {entryAgents.length === 0 ? (
                     <p className="rounded-[10px] border border-line px-3 py-2 text-[12px] text-faint">
                       当前配置没有子智能体。请到「高级配置」中添加 agents（至少一个），并设置 runner.agentName 指定入口。
@@ -1147,8 +1732,8 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                         的系统提示词；多个子智能体和工作流可在「高级配置」中调整。
                       </p>
                       <textarea
-                        className="field font-mono"
-                        style={{ minHeight: 380, lineHeight: 1.65 }}
+                        className="field min-h-[380px] font-mono 2xl:min-h-[460px]"
+                        style={{ lineHeight: 1.65 }}
                         disabled={readOnly}
                         value={entryAgent?.instruction ?? ""}
                         placeholder="描述智能体的角色、能力边界、回答风格以及如何使用工具…"
@@ -1164,7 +1749,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <input
-                      className="field max-w-[300px]"
+                      className="field max-w-[300px] 2xl:max-w-[420px]"
                       value={toolSearch}
                       placeholder="搜索工具名称、主题或方法名…"
                       onChange={(e) => setToolSearch(e.currentTarget.value)}
@@ -1172,6 +1757,30 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                     <span className="text-[11px] text-faint">
                       已选 {localSelectedNames.size} 个 · 共 {options.localMcpServices.length} 个可用内置 MCP 工具
                     </span>
+                    <button
+                      type="button"
+                      className={cx(
+                        // 与下载管理全选按钮尺寸对齐：固定宽度避免文字切换时抖动，选中后主题色高亮
+                        "ml-auto flex h-[30px] w-[70px] shrink-0 items-center justify-center rounded-[9px] border text-[12px] font-semibold transition-colors",
+                        "disabled:cursor-not-allowed disabled:opacity-40",
+                        allLocalToolsSelected
+                          ? "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[color-mix(in_srgb,var(--accent)_80%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
+                          : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
+                      )}
+                      disabled={localCandidateNames.length === 0}
+                      onClick={() => toggleAllLocalTools(!allLocalToolsSelected)}
+                      title={
+                        allLocalToolsSelected
+                          ? toolSearch.trim()
+                            ? "取消全选当前筛选结果"
+                            : "取消全选全部内置 MCP 工具"
+                          : toolSearch.trim()
+                            ? `全选当前筛选结果（${localCandidateNames.length} 个）`
+                            : `全选全部内置 MCP 工具（${localCandidateNames.length} 个）`
+                      }
+                    >
+                      {allLocalToolsSelected ? "取消全选" : "全选"}
+                    </button>
                   </div>
                   <p className="text-[11px] leading-relaxed text-faint">
                     这里只列出后端内置注册的 MCP 工具（带 @Tool 方法的 Bean）；远程 SSE / stdio / streamableHttp
@@ -1182,7 +1791,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                       {toolSearch.trim() ? "没有匹配的内置 MCP 工具。" : "后端没有发现可用的内置 MCP 工具。"}
                     </p>
                   ) : (
-                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 3xl:grid-cols-5">
                       {localToolCandidates.map((service) => {
                         const checked = localSelectedNames.has(service.name);
                         const displayName = service.displayName || service.name;
@@ -1265,6 +1874,28 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
           )}
         </main>
       </div>
+
+      {/* 导出下拉：复用全局右键菜单样式与定位逻辑，保证滚动容器内不被裁切 */}
+      {exportMenu && (
+        <ContextMenu
+          x={exportMenu.x}
+          y={exportMenu.y}
+          entries={EXPORT_MENU_ENTRIES}
+          onSelect={(id) => void handleExportSelect(id)}
+          onClose={() => setExportMenu(null)}
+        />
+      )}
+
+      {/* 导入下拉：与导出共用样式，支持复制导入、JSON / YAML / draw JSON 文件导入 */}
+      {importMenu && (
+        <ContextMenu
+          x={importMenu.x}
+          y={importMenu.y}
+          entries={IMPORT_MENU_ENTRIES}
+          onSelect={(id) => void handleImportSelect(id)}
+          onClose={() => setImportMenu(null)}
+        />
+      )}
 
       {/* 放弃未保存修改的确认：沿用项目统一的毛玻璃确认弹窗，替换原生 window.confirm */}
       {discardConfirm && (

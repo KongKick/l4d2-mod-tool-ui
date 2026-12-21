@@ -127,7 +127,7 @@ const MessageBubble = memo(function MessageBubble({ msg }: { msg: ChatMessage })
   if (msg.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[78%] rounded-[14px] rounded-br-[4px] border border-[color-mix(in_srgb,var(--accent)_26%,transparent)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">
+        <div className="max-w-[78%] rounded-[14px] rounded-br-[4px] 2xl:max-w-[860px] border border-[color-mix(in_srgb,var(--accent)_26%,transparent)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">
           {msg.content}
         </div>
       </div>
@@ -139,7 +139,7 @@ const MessageBubble = memo(function MessageBubble({ msg }: { msg: ChatMessage })
       <span className="tile mt-0.5 h-7 w-7 shrink-0 text-[var(--accent)]">
         <Icon name="sparkle" size={14} />
       </span>
-      <div className="min-w-0 max-w-[82%] rounded-[14px] rounded-tl-[4px] border border-line bg-[var(--card-bg-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-ink">
+      <div className="min-w-0 max-w-[82%] rounded-[14px] rounded-tl-[4px] 2xl:max-w-[1100px] border border-line bg-[var(--card-bg-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-ink">
         {msg.reasoning && <ThinkingBlock text={msg.reasoning} active={Boolean(msg.streaming) && !hasContent} />}
         {msg.error ? (
           <span className="break-words whitespace-pre-wrap text-[var(--danger)]">
@@ -193,6 +193,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
   const abortRef = useRef<AbortController | null>(null);
   const msgIdRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const selectedAgent = agents.find((item) => item.agentId === agentId) ?? null;
   /** 智能体胶囊的悬浮卡片：portal 到 body，不被顶栏或横向滚动容器裁切 */
@@ -259,6 +260,14 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages]);
+
+  // 输入框随内容自动长高（74~180px），超过上限后内部滚动；发送清空后缩回初始高度
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(180, Math.max(74, el.scrollHeight))}px`;
+  }, [input]);
 
   /** 清理配置页过渡的 rAF 与定时器（重复打开 / 打断返回都先清一次） */
   function clearConfigTimers() {
@@ -557,6 +566,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
 
       {/* 消息区 */}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {/* 普通窗口 920px 居中；宽屏（2xl 及以上，最大化）铺满详情区，与配置页一致；气泡自身单独限宽保证行宽可读 */}
+        <div className="mx-auto flex h-full w-full max-w-[920px] flex-col 2xl:max-w-none">
         {messages.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             {agentsError ? (
@@ -620,42 +631,43 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
             ))}
           </div>
         )}
+        </div>
       </div>
 
-      {/* 输入区 */}
+      {/* 输入区：与消息列同宽；普通窗口 920px 居中，宽屏铺满。整体一个输入盒，发送 / 停止按钮内嵌在盒内右下 */}
       <div className="shrink-0 border-t border-line bg-[var(--card-bg-soft)] px-4 py-3">
-        <div className="flex items-end gap-2">
-          <textarea
-            className="field"
-            style={{
-              height: "auto",
-              minHeight: 72,
-              maxHeight: 180,
-              padding: "9px 12px",
-              resize: "none",
-              lineHeight: 1.6,
-            }}
-            rows={3}
-            value={input}
-            placeholder={agentId ? "输入消息，Enter 发送，Shift+Enter 换行" : "请先选择智能体"}
-            disabled={!agentId}
-            onChange={(e) => setInput(e.currentTarget.value)}
-            onKeyDown={handleKeyDown}
-          />
-          {busy && mode === "stream" ? (
-            <GlassButton size="sm" variant="danger" onClick={stopGeneration} title="中止当前流式请求">
-              停止
-            </GlassButton>
-          ) : (
-            <GlassButton
-              size="sm"
-              variant="primary"
-              onClick={() => void send()}
-              disabled={busy || !agentId || !input.trim()}
-            >
-              {busy ? "请求中…" : "发送"}
-            </GlassButton>
-          )}
+        <div className="mx-auto flex w-full max-w-[920px] flex-col 2xl:max-w-none">
+          <div className="agent-composer flex flex-col rounded-[16px]">
+            <textarea
+              ref={inputRef}
+              className="agent-composer-input"
+              rows={1}
+              value={input}
+              placeholder={agentId ? "输入消息…" : "请先选择智能体"}
+              disabled={!agentId}
+              onChange={(e) => setInput(e.currentTarget.value)}
+              onKeyDown={handleKeyDown}
+            />
+            <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5">
+              <span className="min-w-0 truncate pl-1 text-[10.5px] text-faint">
+                Enter 发送 · Shift+Enter 换行
+              </span>
+              {busy && mode === "stream" ? (
+                <GlassButton size="sm" variant="danger" onClick={stopGeneration} title="中止当前流式请求">
+                  停止
+                </GlassButton>
+              ) : (
+                <GlassButton
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void send()}
+                  disabled={busy || !agentId || !input.trim()}
+                >
+                  {busy ? "请求中…" : "发送"}
+                </GlassButton>
+              )}
+            </div>
+          </div>
         </div>
       </div>
       </div>

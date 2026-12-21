@@ -1258,7 +1258,7 @@ const STEAM_IMAGE_HOSTS = new Set(["cdn.steamusercontent.com", "images.steamuser
 const ZHR_IMAGE_ACCELERATOR_SUFFIX = ".zhrradiantcos.top";
 
 /** 工坊图片代理的缓存版本号：图片处理逻辑变更时递增，避免浏览器继续用旧的失败响应 */
-const WORKSHOP_IMAGE_CACHE_REV = "3";
+const WORKSHOP_IMAGE_CACHE_REV = "4";
 
 /**
  * 把 Steam 图片和 ZHR 加速图片换成后端代理地址。
@@ -2651,6 +2651,67 @@ export function setAgentConfigEnabled(
     `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/enabled`,
     payload,
   );
+}
+
+/** 智能体配置导出格式：json=完整配置 JSON，yaml=可直接载入的配置文件，draw=高级配置拓扑画布 JSON */
+export type AgentConfigExportFormat = "json" | "yaml" | "draw";
+
+/** 读取智能体配置导出文本（复制配置时写入剪贴板） */
+export function exportAgentConfigText(
+  agentId: string,
+  format: AgentConfigExportFormat,
+): Promise<string> {
+  return apiGet<string>(
+    `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/export?format=${encodeURIComponent(format)}`,
+  );
+}
+
+/** 把智能体配置导出到本地文件，返回写入的绝对路径 */
+export function exportAgentConfigFile(
+  agentId: string,
+  path: string,
+  format: AgentConfigExportFormat,
+): Promise<string> {
+  return apiPost<string>(
+    `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/export/file`,
+    { path, format },
+  );
+}
+
+/** 智能体配置导入格式：auto=自动识别（复制导入），其余对应 JSON / YAML / draw 拓扑 JSON */
+export type AgentConfigImportFormat = "auto" | "json" | "yaml" | "draw";
+
+/** 智能体配置导入解析结果：json/yaml 返回完整 config + apiKey；draw 返回拓扑片段 */
+export interface AgentConfigImportResult {
+  format: "json" | "yaml" | "draw";
+  config?: AgentConfigData | null;
+  apiKey?: string | null;
+  entry?: string | null;
+  agents?: AgentSubAgentConfig[] | null;
+  agentWorkflows?: AgentWorkflowConfig[] | null;
+  runner?: {
+    agentName?: string | null;
+    pluginNameList?: string[] | null;
+  } | null;
+}
+
+/** 解析待导入文本（复制导入用 auto；浏览器文件导入按指定格式传） */
+export function importAgentConfigText(
+  text: string,
+  format: AgentConfigImportFormat = "auto",
+): Promise<AgentConfigImportResult> {
+  return apiPost<AgentConfigImportResult>("/api/v1/aiAgent/configs/import", { text, format });
+}
+
+/** 读取并解析本地导入文件（桌面端由后端直接读取路径） */
+export function importAgentConfigFile(
+  path: string,
+  format: Exclude<AgentConfigImportFormat, "auto">,
+): Promise<AgentConfigImportResult> {
+  return apiPost<AgentConfigImportResult>("/api/v1/aiAgent/configs/import/file", {
+    path,
+    format,
+  });
 }
 
 /** 查询可挂载的内置 MCP 工具与插件候选项 */

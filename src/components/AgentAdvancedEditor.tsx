@@ -5,7 +5,7 @@
  * 点击节点在右侧检查器直接编辑；表单配置保留卡片式完整编辑。
  * 工作流的 subAgents 支持引用子智能体，也支持引用排在前面的其它工作流。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type {
@@ -21,6 +21,7 @@ import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import { cx } from "../lib/cx";
+import { prefersReducedMotion } from "../lib/motion";
 
 type AgentModule = NonNullable<AgentConfigData["module"]>;
 type AgentChatModel = NonNullable<AgentModule["chatModel"]>;
@@ -514,30 +515,175 @@ function WorkflowFields({
   );
 }
 
+type CanvasCardRect = { left: number; top: number; width: number; height: number };
+
+/** 全屏画布「共享元素」几何：把内联画布卡片的矩形换算成全屏层起始位置的 CSS 变量。
+ *  等比缩放（取宽度比）+ 底部裁切，和项目弹窗打开一样避免非等比拉伸文字；节点上没有矩形时清掉变量回退为不位移。 */
+function applyMaximizeGeometry(node: HTMLElement, rect: CanvasCardRect | null) {
+  const viewWidth = window.innerWidth;
+  const viewHeight = window.innerHeight;
+  if (!rect || viewWidth < 2 || viewHeight < 2 || rect.width < 2 || rect.height < 2) {
+    node.style.removeProperty("--agent-max-dx");
+    node.style.removeProperty("--agent-max-dy");
+    node.style.removeProperty("--agent-max-scale");
+    node.style.removeProperty("--agent-max-clip");
+    return;
+  }
+  const scale = Math.max(0.25, Math.min(0.92, rect.width / viewWidth));
+  const scaledHeight = viewHeight * scale;
+  // 等比缩放后比卡片更高时，把底部裁掉一截，起始帧恰好贴合内联卡片的可视高度
+  const clipBottom =
+    scaledHeight > rect.height ? Math.min(86, Math.max(0, (1 - rect.height / scaledHeight) * 100)) : 0;
+  node.style.setProperty("--agent-max-dx", `${rect.left}px`);
+  node.style.setProperty("--agent-max-dy", `${rect.top}px`);
+  node.style.setProperty("--agent-max-scale", scale.toFixed(4));
+  node.style.setProperty("--agent-max-clip", `${clipBottom.toFixed(2)}%`);
+}
+
 export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>("graph");
+  /** 拓扑视图 ↔ 表单配置切换时下方内容的滑入方向：forward 从右侧进，backward 从左侧进，none 不播放 */
+  const [viewSlide, setViewSlide] = useState<"none" | "forward" | "backward">("none");
   const [selected, setSelected] = useState<GraphSelection | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [maximized, setMaximized] = useState(false);
+  /** 全屏画布阶段：closed 内联显示；open 全屏展开；closing 播放「收回内联卡片」动画，结束后再卸载全屏层 */
+  const [maxStage, setMaxStage] = useState<"closed" | "open" | "closing">("closed");
+  const maximized = maxStage === "open";
   const [zoom, setZoom] = useState(1);
 
+  /** 画布当前实际绘制的比例：缩放动画过程中是中间值，停稳后等于 zoom */
+  const zoomValueRef = useRef(1);
+  const zoomRafRef = useRef<number | null>(null);
+  /** 内联画布卡片、全屏层节点，以及放大前的卡片矩形（全屏层从这里展开 / 收回） */
+  const inlineCanvasCardRef = useRef<HTMLDivElement | null>(null);
+  const maxPortalRef = useRef<HTMLDivElement | null>(null);
+  const maxRectRef = useRef<CanvasCardRect | null>(null);
+
+  // 全屏画布期间锁住页面滚动；Esc 触发「还原窗口」走收回动画（closing 阶段同样拦截）
   useEffect(() => {
-    if (!maximized) return;
+    if (maxStage === "closed") return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMaximized(false);
+      if (event.key === "Escape") closeMaximized();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [maximized]);
+  }, [maxStage]);
+
+  // 收回动画结束（或动画被系统关闭）后的兜底卸载：正常由全屏层 onAnimationEnd 先一步置为 closed
+  useEffect(() => {
+    if (maxStage !== "closing") return;
+    const timer = window.setTimeout(() => setMaxStage("closed"), 360);
+    return () => window.clearTimeout(timer);
+  }, [maxStage]);
+
+  // 全屏层展开 / 开始收回时写入共享元素几何变量：展开用点击时记下的卡片矩形；收回时实时重测内联卡片，落点更准
+  useLayoutEffect(() => {
+    const node = maxPortalRef.current;
+    if (!node || maxStage === "closed") return;
+    if (maxStage === "open") {
+      applyMaximizeGeometry(node, maxRectRef.current);
+      return;
+    }
+    const card = inlineCanvasCardRef.current;
+    if (card) {
+      const rect = card.getBoundingClientRect();
+      applyMaximizeGeometry(node, { left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+    } else {
+      applyMaximizeGeometry(node, maxRectRef.current);
+    }
+  }, [maxStage]);
+
+  // 点击 − / + / 100% 后，用 rAF 把画布的 zoom 从当前显示值缓动到目标比例（不依赖 CSS transition: zoom）。
+  // 结尾带约 7% 的 easeOutBack 过冲再回落，距离越远时长越长；连续点击会从当前中间值接着走，不跳回起点。
+  // 内联画布与全屏门户切换 / 收回期间会并存，所以节点按类名现取，不复用旧引用。
+  useLayoutEffect(() => {
+    let node = document.querySelector<HTMLDivElement>(".agent-canvas-zoom");
+    if (!node) return;
+    if (zoomRafRef.current !== null) {
+      cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    const from = zoomValueRef.current;
+    const to = zoom;
+    if (prefersReducedMotion() || Math.abs(to - from) < 0.0005) {
+      zoomValueRef.current = to;
+      node.style.zoom = String(to);
+      return;
+    }
+    const duration = Math.min(460, Math.max(200, Math.abs(to - from) * 3000));
+    const start = performance.now();
+    const back = 1.35;
+    const backPlus = back + 1;
+    node.style.zoom = String(from);
+    const tick = (now: number) => {
+      if (!node || !node.isConnected) node = document.querySelector<HTMLDivElement>(".agent-canvas-zoom");
+      if (!node) {
+        zoomRafRef.current = null;
+        return;
+      }
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 + backPlus * Math.pow(progress - 1, 3) + back * Math.pow(progress - 1, 2);
+      const current = progress < 1 ? from + (to - from) * eased : to;
+      zoomValueRef.current = current;
+      node.style.zoom = current.toFixed(4);
+      if (progress < 1) {
+        zoomRafRef.current = requestAnimationFrame(tick);
+      } else {
+        zoomRafRef.current = null;
+        zoomValueRef.current = to;
+        node.style.zoom = String(to);
+      }
+    };
+    zoomRafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (zoomRafRef.current !== null) {
+        cancelAnimationFrame(zoomRafRef.current);
+        zoomRafRef.current = null;
+      }
+    };
+  }, [zoom, viewMode, maxStage]);
+
+  /** 放大占满程序窗口：记下内联画布卡片的矩形，全屏层从该位置展开 */
+  function openMaximized() {
+    const card = inlineCanvasCardRef.current;
+    if (card) {
+      const rect = card.getBoundingClientRect();
+      maxRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    } else {
+      maxRectRef.current = null;
+    }
+    setMaxStage("open");
+  }
+
+  /** 还原窗口：先播放「收回内联卡片」动画，动画结束后再卸载全屏层；减少动效时直接切回 */
+  function closeMaximized() {
+    if (maxStage !== "open") return;
+    if (prefersReducedMotion() || !maxRectRef.current) {
+      setMaxStage("closed");
+      return;
+    }
+    setMaxStage("closing");
+  }
 
   function closeInspector() {
     setSelected(null);
     setInspectorOpen(false);
+  }
+
+  /** 切换拓扑 / 表单视图：按分段按钮的左右顺序决定内容滑入方向（表单在右、拓扑在左） */
+  function switchViewMode(next: ViewMode) {
+    if (next === viewMode) return;
+    if (prefersReducedMotion()) {
+      setViewSlide("none");
+    } else {
+      setViewSlide(next === "form" ? "forward" : "backward");
+    }
+    setViewMode(next);
   }
 
   function handleGraphSelect(selection: GraphSelection | null) {
@@ -1676,7 +1822,8 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
     );
     const bodyClass = cx(
       "flex flex-col gap-3 overflow-y-auto p-3.5",
-      fullscreen ? "min-h-0 flex-1" : "max-h-[620px]",
+      // 非全屏宽屏下画布卡片已随主区高度拉高，属性面板同步撑满并内部滚动，避免底部留白
+      fullscreen ? "min-h-0 flex-1" : "max-h-[620px] 2xl:min-h-0 2xl:max-h-none 2xl:flex-1",
     );
     if (selected?.kind === "agent" && selectedAgentIndex >= 0) {
       const agent = agents[selectedAgentIndex];
@@ -1859,6 +2006,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
   function renderCanvasCard(fullscreen: boolean) {
     return (
       <div
+        ref={fullscreen ? undefined : inlineCanvasCardRef}
         className={cx(
           "flex min-w-0 flex-col overflow-hidden rounded-[14px] border border-line bg-[var(--card-bg-soft)]",
           fullscreen && "min-h-0 flex-1",
@@ -1905,7 +2053,10 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
               onClick={() => setZoom(1)}
               className="min-w-[46px] rounded-[7px] border border-line bg-[var(--inset)] px-1.5 py-1 font-mono text-[10px] text-dim transition-colors hover:text-ink"
             >
-              {Math.round(zoom * 100)}%
+              {/* key 跟随百分比变化：每次缩放读数轻弹一下，作为缩放生效的即时反馈 */}
+              <span key={Math.round(zoom * 100)} className="agent-zoom-pct">
+                {Math.round(zoom * 100)}%
+              </span>
             </button>
             <GlassButton
               size="xs"
@@ -1925,7 +2076,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
                   variant="ghost"
                   square
                   title="放大占满程序窗口"
-                  onClick={() => setMaximized(true)}
+                  onClick={openMaximized}
                 >
                   <Icon name="maximize" size={12} />
                 </GlassButton>
@@ -1934,15 +2085,21 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
           </div>
         </div>
         <div
-          className={cx("overflow-auto", fullscreen && "min-h-0 flex-1")}
+          className={cx(
+            "overflow-auto",
+            // 非全屏画布高度随窗口分档：普通窗口 380~640px；宽屏（2xl 最大化）改为 flex-1 撑满主区剩余高度（保底 380px），
+            // 与全屏放大体验一致，不再是固定 380px 矮画布 + 下方大片空白
+            fullscreen
+              ? "min-h-0 flex-1"
+              : "min-h-[380px] max-h-[640px] 2xl:min-h-[380px] 2xl:max-h-none 2xl:flex-1",
+          )}
           style={{
-            ...(fullscreen ? {} : { minHeight: 380, maxHeight: 640 }),
             backgroundImage:
               "radial-gradient(circle, color-mix(in srgb, var(--text) 13%, transparent) 1px, transparent 1px)",
             backgroundSize: "18px 18px",
           }}
         >
-          <div style={{ zoom }}>
+          <div className="agent-canvas-zoom">
             <AgentTopologyGraph
               agents={agents}
               workflows={workflows}
@@ -1980,11 +2137,12 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
       <div
         className={cx(
           "grid gap-3",
-          fullscreen && "min-h-0 flex-1 grid-rows-1",
+          // 宽屏（2xl）非全屏时也撑满主区剩余高度：画布纵向展开，画布/属性面板两列同高
+          fullscreen ? "min-h-0 flex-1 grid-rows-1" : "2xl:min-h-0 2xl:flex-1",
           inspectorOpen
             ? fullscreen
               ? "grid-cols-[minmax(0,1fr)_360px]"
-              : "lg:grid-cols-[minmax(0,1fr)_340px]"
+              : "lg:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_360px]"
             : "grid-cols-1",
         )}
       >
@@ -1996,13 +2154,20 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
 
   return (
     <>
-      <div className="flex max-w-[1180px] flex-col gap-3.5">
+      <div
+        className={cx(
+          // 宽屏（2xl）取消宽度上限：拓扑画布随详情区铺满（2K 最大化约 2000px 宽），不再留右侧空带
+          "flex w-full max-w-[1180px] flex-col gap-3.5 2xl:max-w-none",
+          // 拓扑视图在 2xl 下由父级 flex 链分配到主区全部剩余高度，表单视图仍按内容自然滚动
+          viewMode === "graph" && "2xl:min-h-0 2xl:flex-1",
+        )}
+      >
       {/* 顶部视图切换与操作栏 */}
-      <div className="flex flex-wrap items-center gap-2 rounded-[14px] border border-line bg-[var(--card-bg-soft)] px-3 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-[14px] border border-line bg-[var(--card-bg-soft)] px-3 py-2.5">
         <div className="flex rounded-[10px] border border-line bg-[var(--inset)] p-0.5">
           <button
             type="button"
-            onClick={() => setViewMode("graph")}
+            onClick={() => switchViewMode("graph")}
             className={cx(
               "flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
               viewMode === "graph"
@@ -2015,7 +2180,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
           </button>
           <button
             type="button"
-            onClick={() => setViewMode("form")}
+            onClick={() => switchViewMode("form")}
             className={cx(
               "flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
               viewMode === "form"
@@ -2056,6 +2221,21 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
         )}
       </div>
 
+      {/* 视图内容：key 跟随当前视图重新挂载，按切换方向播放左右滑入；
+          wrapper 保持 flex-col + gap，沿用原先各区块之间的 14px 间距 */}
+      <div
+        key={viewMode}
+        className={cx(
+          "flex flex-col gap-3.5",
+          viewSlide === "forward" && "agent-tab-enter-forward",
+          viewSlide === "backward" && "agent-tab-enter-backward",
+          // 拓扑视图：内容列占满剩余高度，画布 flex-1、底部折叠栏固定贴底
+          viewMode === "graph" && "min-h-0 flex-1",
+        )}
+        onAnimationEnd={(event) => {
+          if (event.target === event.currentTarget) setViewSlide("none");
+        }}
+      >
       {viewMode === "graph" ? (
         <>
           {maximized ? (
@@ -2066,7 +2246,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
             renderGraphWorkspace(false)
           )}
 
-          <details className="rounded-[14px] border border-line bg-[var(--card-bg-soft)]">
+          <details className="shrink-0 rounded-[14px] border border-line bg-[var(--card-bg-soft)]">
             <summary className="cursor-pointer select-none px-3.5 py-2.5 text-[11.5px] font-medium text-dim transition-colors hover:text-ink">
               运行器、技能与远程 MCP 配置
               <span className="ml-2 text-[10px] font-normal text-faint">
@@ -2090,10 +2270,18 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
         </>
       )}
       </div>
-      {maximized &&
+      </div>
+      {maxStage !== "closed" &&
         createPortal(
           <div
-            className="fixed inset-0 z-[300] flex flex-col text-ink"
+            ref={maxPortalRef}
+            className={cx(
+              "agent-max-stage fixed inset-0 z-[300] flex flex-col text-ink",
+              maxStage === "closing" && "is-closing",
+            )}
+            onAnimationEnd={(event) => {
+              if (event.target === event.currentTarget && maxStage === "closing") setMaxStage("closed");
+            }}
             style={{
               background: "linear-gradient(152deg, var(--bg-a) 0%, var(--bg-b) 46%, var(--bg-c) 100%)",
             }}
@@ -2149,7 +2337,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
                 <GlassButton
                   size="xs"
                   variant="glass"
-                  onClick={() => setMaximized(false)}
+                  onClick={closeMaximized}
                   title="还原窗口（Esc）"
                 >
                   <Icon name="restore" size={12} />

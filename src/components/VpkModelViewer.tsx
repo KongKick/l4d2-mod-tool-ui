@@ -59,6 +59,12 @@ export interface VpkModelViewerProps {
   loadMesh: () => Promise<ArrayBuffer>;
   /** 读取材质贴图（返回后端解码后的 PNG） */
   loadTexture: (texturePath: string) => Promise<VpkVtfPreview>;
+  /**
+   * 撑满父容器高度（弹窗最大化时开启）：3D 画布改为 flex-1 吸收多余高度，
+   * 底部材质 / 部件卡片自然贴底，不再出现"画布固定 420px + 下方大片空白"。
+   * 默认 false 保持原有随内容高度的布局（VPK 浏览页、冲突预览等场景不受影响）。
+   */
+  fill?: boolean;
 }
 
 const MESH_MAGIC = "L4MM";
@@ -531,7 +537,7 @@ function materialStatusColor(status: string): string {
  *
  * <p>父组件用 key 绑定「当前路径 + 重载计数 + 会话状态」，换文件时直接重新挂载，组件内部不处理跨文件状态。
  */
-export function VpkModelViewer({ preview, loadMesh, loadTexture }: VpkModelViewerProps) {
+export function VpkModelViewer({ preview, loadMesh, loadTexture, fill = false }: VpkModelViewerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<ViewState | null>(null);
   const loadMeshRef = useRef(loadMesh);
@@ -696,8 +702,8 @@ export function VpkModelViewer({ preview, loadMesh, loadTexture }: VpkModelViewe
   const restSequences = preview.sequenceCount - visibleSequences.length;
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-faint">
+    <div className={cx(fill ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2")}>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[10px] text-faint">
         <span className="badge badge-accent">MDL v{preview.formatVersion}</span>
         <span className="badge">只读 · 3D</span>
         <span className="font-mono">{preview.modelName}</span>
@@ -710,14 +716,14 @@ export function VpkModelViewer({ preview, loadMesh, loadTexture }: VpkModelViewe
       </div>
 
       {preview.warnings.length > 0 && (
-        <div className="rounded-[7px] border border-[color-mix(in_srgb,var(--warn)_28%,transparent)] bg-[color-mix(in_srgb,var(--warn)_8%,transparent)] px-2.5 py-1.5 text-[10px] leading-relaxed text-[var(--warn)]">
+        <div className="shrink-0 rounded-[7px] border border-[color-mix(in_srgb,var(--warn)_28%,transparent)] bg-[color-mix(in_srgb,var(--warn)_8%,transparent)] px-2.5 py-1.5 text-[10px] leading-relaxed text-[var(--warn)]">
           {preview.warnings.map((warning) => (
             <div key={warning}>{warning}</div>
           ))}
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
         {stats.map((stat) => (
           <div
             key={stat.label}
@@ -731,7 +737,13 @@ export function VpkModelViewer({ preview, loadMesh, loadTexture }: VpkModelViewe
         ))}
       </div>
 
-      <div className="relative h-[420px] overflow-hidden rounded-[8px] border border-line bg-[color-mix(in_srgb,var(--card-bg-soft)_65%,transparent)]">
+      {/* fill 模式（弹窗最大化）：画布 flex-1 吃满剩余高度，保底 420px，窗口过矮时退回外层滚动 */}
+      <div
+        className={cx(
+          "relative overflow-hidden rounded-[8px] border border-line bg-[color-mix(in_srgb,var(--card-bg-soft)_65%,transparent)]",
+          fill ? "min-h-[420px] flex-1" : "h-[420px]",
+        )}
+      >
         <div ref={mountRef} className="absolute inset-0" />
 
         <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1">
@@ -803,7 +815,7 @@ export function VpkModelViewer({ preview, loadMesh, loadTexture }: VpkModelViewe
         )}
       </div>
 
-      <div className="grid gap-2 lg:grid-cols-2">
+      <div className="grid shrink-0 gap-2 lg:grid-cols-2">
         <div className="overflow-hidden rounded-[8px] border border-line bg-[var(--card-bg-soft)]">
           <div className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Icon name="palette" size={12} className="shrink-0 text-faint" />
@@ -895,7 +907,7 @@ export function VpkModelViewer({ preview, loadMesh, loadTexture }: VpkModelViewe
       </div>
 
       {preview.sequences.length > 0 && (
-        <div className="overflow-hidden rounded-[8px] border border-line bg-[var(--card-bg-soft)]">
+        <div className="shrink-0 overflow-hidden rounded-[8px] border border-line bg-[var(--card-bg-soft)]">
           <div className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Icon name="clock" size={12} className="shrink-0 text-faint" />
             <span className="text-[11.5px] font-semibold text-ink">动画序列</span>

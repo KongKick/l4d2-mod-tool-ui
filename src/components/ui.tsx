@@ -62,7 +62,7 @@ export function PanelHeader({ title, meta, actions, hint, className }: PanelHead
       )}
     >
       <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
-        <h2 className="shrink-0 truncate text-[14px] font-semibold text-ink">{title}</h2>
+        <h2 className="min-w-0 truncate text-[14px] font-semibold text-ink">{title}</h2>
         {meta && <span className="min-w-0 shrink-0 truncate text-[11.5px] text-faint">{meta}</span>}
         {hint && (
           <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">

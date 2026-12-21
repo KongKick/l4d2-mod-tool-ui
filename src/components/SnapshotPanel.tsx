@@ -596,7 +596,7 @@ export function SnapshotPanel({ onNotify, onRestored, active = true }: Props) {
         {/* 搜索条：按快照名称过滤，支持空格分隔的多关键词；全选与创建放在同一行 */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
           {/* 搜索框自适应铺满剩余宽度，与服务器页一致 */}
-          <div className="relative min-w-[180px] flex-1">
+          <div className="relative min-w-[180px] flex-1 2xl:max-w-[560px]">
             <Icon
               name="search"
               size={13}

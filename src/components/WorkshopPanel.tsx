@@ -47,6 +47,12 @@ const DETAIL_CLOSE_ANIMATION_MS = 220;
 /** 列表封面与详情头图共用的 View Transition 名称 */
 const SHARED_COVER_TRANSITION = "workshop-shared-cover";
 
+/** 列表距底部小于该距离（px）时提前加载下一页 */
+const LOAD_MORE_DISTANCE = 320;
+
+/** 浏览区宽度小于该值（px）时进入紧凑布局：左侧分类栏收成浮层，由「筛选」按钮展开 */
+const COMPACT_BROWSE_BREAKPOINT = 720;
+
 type SharedViewTransition = {
   finished: Promise<void>;
   ready: Promise<void>;
@@ -272,9 +278,13 @@ export function WorkshopPanel({
   const [query, setQuery] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [items, setItems] = useState<WorkshopListItem[]>([]);
-  const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [loadingList, setLoadingList] = useState(false);
+  /** 列表加载失败信息：为空时正常显示；用于失败重试入口，并暂停自动补页避免死循环 */
+  const [listError, setListError] = useState<string | null>(null);
+  /** 紧凑布局（窄窗口 / 小屏）：隐藏左侧分类栏，改由工具栏「筛选」按钮弹出 */
+  const [compactBrowse, setCompactBrowse] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [detail, setDetail] = useState<WorkshopDetailView | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [activePreview, setActivePreview] = useState<string | null>(null);
@@ -314,6 +324,21 @@ export function WorkshopPanel({
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const listScrollTopRef = useRef(0);
   const restoreListScrollRef = useRef(false);
+  /** 浏览区容器（含左侧分类栏与主区），用于按实际宽度判断是否切换紧凑布局 */
+  const browseRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * 列表分页的实时快照：滚动事件、ResizeObserver 回调都是异步的，
+   * 不能依赖渲染闭包里的 hasMore / loadingList，统一从 ref 读取最新值。
+   */
+  const pageRef = useRef(1);
+  const hasMoreRef = useRef(true);
+  /** 已加载的工坊 ID：跨页去重，整页重复说明上游翻到底或忽略了页码，据此停止续载 */
+  const loadedIdsRef = useRef<Set<string>>(new Set());
+  const listErrorRef = useRef(false);
+  const detailLayerVisible = detail !== null || detailLoading || detailClosing;
+  /** 列表当前是否可见（在工坊浏览页且未打开详情）：隐藏时不自动补页 */
+  const listVisibleRef = useRef(true);
+  listVisibleRef.current = active && mode === "browse" && !detailLayerVisible;
   /** 详情请求与翻译请求各用一个序号，快速切换 Mod 时丢弃旧响应 */
   const detailSeqRef = useRef(0);
   const translationSeqRef = useRef(0);
@@ -565,6 +590,17 @@ export function WorkshopPanel({
       const seq = ++listSeqRef.current;
       loadingRef.current = true;
       setLoadingList(true);
+      setListError(null);
+      listErrorRef.current = false;
+      if (reset) {
+        loadedIdsRef.current = new Set();
+        pageRef.current = 1;
+        hasMoreRef.current = true;
+        setHasMore(true);
+        // 切换排序 / 标签 / 关键词后回到列表顶部，避免停留在旧滚动位置误触发续载
+        listScrollTopRef.current = 0;
+        if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
+      }
       try {
         const result = await listWorkshop({
           page: targetPage,
@@ -574,13 +610,25 @@ export function WorkshopPanel({
           tags: tag ? [tag] : [],
         });
         if (seq !== listSeqRef.current) return;
-        setItems((prev) => (reset ? result.items : [...prev, ...result.items]));
-        setPage(targetPage);
-        setHasMore(result.items.length > 0);
+        // 跨页去重：上游数据刷新后分页边界可能重复返回同一条，重复项不再追加
+        const seen = loadedIdsRef.current;
+        const freshItems = reset
+          ? result.items
+          : result.items.filter((item) => !seen.has(item.publishedFileId));
+        for (const item of freshItems) seen.add(item.publishedFileId);
+        // 整页都是重复项说明已经翻到底（或上游忽略了页码），停止继续请求，避免死循环
+        const nextHasMore = result.items.length > 0 && (reset || freshItems.length > 0);
+        setItems((prev) => (reset ? freshItems : [...prev, ...freshItems]));
+        setHasMore(nextHasMore);
+        pageRef.current = targetPage;
+        hasMoreRef.current = nextHasMore;
       } catch (e) {
         if (seq === listSeqRef.current) {
+          const message = e instanceof Error ? e.message : String(e);
           if (reset) setItems([]);
-          onNotify("工坊列表加载失败：" + (e instanceof Error ? e.message : String(e)));
+          listErrorRef.current = true;
+          setListError(message);
+          onNotify("工坊列表加载失败：" + message);
         }
       } finally {
         if (seq === listSeqRef.current) {
@@ -591,6 +639,22 @@ export function WorkshopPanel({
     },
     [filetype, onNotify, query, sort, tag],
   );
+
+  /**
+   * 离底部不足阈值（或内容还没撑满容器）时继续加载下一页。
+   *
+   * <p>之前只在 onScroll 里触发：全屏 / 最大化后首屏 50 条在大屏上最多占 4 行，
+   * 容器没有出现滚动条，scroll 事件永远不会发生，后续页就停在第一页。
+   * 现在滚动、每页渲染完成、容器尺寸变化都会调用这里，直到铺满可滚动区域。
+   */
+  const loadNextIfNearBottom = useCallback(() => {
+    if (!listVisibleRef.current) return;
+    const el = listScrollRef.current;
+    if (!el || el.clientHeight <= 0) return;
+    if (loadingRef.current || !hasMoreRef.current || listErrorRef.current) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > LOAD_MORE_DISTANCE) return;
+    void loadList(pageRef.current + 1, false);
+  }, [loadList]);
 
   // ZHR 接口没有物品/合集筛选参数，切换过去时回到“全部”，避免 UI 状态与实际结果不一致
   useEffect(() => {
@@ -605,13 +669,67 @@ export function WorkshopPanel({
   }, [sort, filetype, tag, query, reloadKey]);
 
   function handleGridScroll(event: React.UIEvent<HTMLDivElement>) {
-    const el = event.currentTarget;
-    listScrollTopRef.current = el.scrollTop;
-    if (loadingList || !hasMore) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 320) {
-      void loadList(page + 1, false);
-    }
+    listScrollTopRef.current = event.currentTarget.scrollTop;
+    loadNextIfNearBottom();
   }
+
+  // 首屏 / 每页渲染完成 / 返回列表 / 切回工坊页后检查一次：内容不够撑满容器就自动续载
+  useEffect(() => {
+    if (!listVisibleRef.current) return;
+    loadNextIfNearBottom();
+  }, [active, mode, detailLayerVisible, items.length, loadingList, hasMore, listError, loadNextIfNearBottom]);
+
+  // 监听滚动容器与网格的尺寸变化：全屏 / 最大化 / 拖动窗口 / 切换显示器或导航布局后重新铺满
+  useEffect(() => {
+    if (mode !== "browse") return;
+    const el = listScrollRef.current;
+    if (!el) return;
+    const grid = el.firstElementChild;
+    // 放到下一帧测量：等网格按新宽度完成重排后再判断是否需要补页
+    const scheduleCheck = () => {
+      window.requestAnimationFrame(() => loadNextIfNearBottom());
+    };
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", scheduleCheck);
+      return () => window.removeEventListener("resize", scheduleCheck);
+    }
+    const observer = new ResizeObserver(scheduleCheck);
+    observer.observe(el);
+    if (grid) observer.observe(grid);
+    return () => observer.disconnect();
+  }, [mode, loadNextIfNearBottom]);
+
+  // 浏览区宽度监听：窄窗口自动切紧凑布局，把分类侧栏收到「筛选」按钮后面
+  useEffect(() => {
+    if (mode !== "browse") return;
+    const el = browseRef.current;
+    if (!el) return;
+    const measure = () => {
+      const width = el.clientWidth;
+      const compact = width > 0 && width < COMPACT_BROWSE_BREAKPOINT;
+      setCompactBrowse(compact);
+      // 拉宽窗口退出紧凑布局时顺手收起浮层，避免下次缩窄时残留展开状态
+      if (!compact) setFiltersOpen(false);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mode]);
+
+  // 紧凑布局下按 Esc 收起筛选浮层
+  useEffect(() => {
+    if (!compactBrowse || !filtersOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFiltersOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [compactBrowse, filtersOpen]);
 
   /** 打开详情前记下列表位置；返回时列表容器会重新挂载 */
   function rememberListScroll() {
@@ -638,6 +756,7 @@ export function WorkshopPanel({
     setTag("");
     setSort("trend");
     setFiletype("0");
+    setFiltersOpen(false);
     setReloadKey((key) => key + 1);
   }
 
@@ -809,7 +928,8 @@ export function WorkshopPanel({
       const data = await getWorkshopDetail(id);
       if (requestSeq !== detailSeqRef.current) return;
       setDetail(data);
-      setActivePreview(data.previews[0] || data.main.previewUrl || null);
+      // 详情头图优先用主预览：个别物品的图集首图只是 320×240 的缩略动图，主预览才是高清封面
+      setActivePreview(data.main.previewUrl || data.previews[0] || null);
       if (translateEnabled) {
         // 不阻塞详情首屏：原文先显示，译文返回后替换
         void translateDetail(data, requestSeq);
@@ -1195,7 +1315,7 @@ export function WorkshopPanel({
     (task) => task.status === "pending" || task.status === "downloading",
   ).length;
   const detailPreview = detail
-    ? activePreview || detail.previews[0] || detail.main.previewUrl || detailSource?.previewUrl || ""
+    ? activePreview || detail.main.previewUrl || detail.previews[0] || detailSource?.previewUrl || ""
     : detailSource?.previewUrl || "";
 
   /** 清洗工坊描述：去掉 HTML / BBCode 标签与多余空白，保留可读纯文本 */
@@ -1337,9 +1457,9 @@ export function WorkshopPanel({
           key={detailId ?? "loading"}
           className="workshop-detail-body min-h-0 flex-1 space-y-3 overflow-y-auto p-3"
         >
-          <div className="flex flex-col gap-3 lg:flex-row">
+          <div className="workshop-detail-main">
             {/* 左：主图 + 缩略图。加载期间先用列表封面占位，共享元素才有落点 */}
-            <div className="min-w-0 lg:w-[56%]">
+            <div className="workshop-detail-media">
               <div
                 ref={detailHeroRef}
                 className="workshop-detail-hero overflow-hidden rounded-[var(--radius)] border border-line bg-[var(--inset)]"
@@ -1575,8 +1695,6 @@ export function WorkshopPanel({
     );
   }
 
-  const detailLayerVisible = detail !== null || detailLoading || detailClosing;
-
   return (
     <div ref={rootRef} className="relative h-full min-h-0">
       {/* 详情打开时列表保持挂载，返回时不用重建 DOM，也能保留滚动位置 */}
@@ -1600,7 +1718,10 @@ export function WorkshopPanel({
             <>
               <Segmented
                 value={mode}
-                onChange={setMode}
+                onChange={(next) => {
+                  setMode(next);
+                  setFiltersOpen(false);
+                }}
                 options={[
                   { value: "browse", label: "浏览工坊" },
                   { value: "link", label: "链接下载" },
@@ -1625,48 +1746,103 @@ export function WorkshopPanel({
         />
 
         {mode === "browse" ? (
-          <div className="flex min-h-0 flex-1 gap-2.5 p-2.5">
-            {/* 左侧分类：固定宽度 + 独立滚动 */}
-            <aside className="glass-soft w-[152px] shrink-0 overflow-y-auto p-2">
-              <div className="mb-2">
-                <h4 className="px-2 pt-1 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-faint uppercase">
-                  排序
-                </h4>
-                <div className="list-nav">
-                  {SORTS.map((option) => (
+          <div ref={browseRef} className="relative flex min-h-0 flex-1 gap-2.5 p-2.5">
+            {/* 左侧分类：宽屏固定显示；窄屏收起为浮层，由工具栏「筛选」按钮展开 */}
+            {compactBrowse && filtersOpen && (
+              <div
+                className="absolute inset-0 z-10"
+                aria-hidden="true"
+                onClick={() => setFiltersOpen(false)}
+              />
+            )}
+            {(!compactBrowse || filtersOpen) && (
+              <aside
+                className={cx(
+                  "overflow-y-auto p-2",
+                  compactBrowse
+                    ? "workshop-filter-popover absolute inset-y-2.5 left-2.5 z-20 w-[176px] rounded-[var(--radius)]"
+                    : "glass-soft w-[152px] shrink-0",
+                )}
+              >
+                {compactBrowse && (
+                  <div className="mb-1 flex items-center justify-between gap-2 px-2 pt-1">
+                    <span className="text-[10.5px] font-semibold tracking-[0.12em] text-faint uppercase">
+                      排序与标签
+                    </span>
                     <button
-                      key={option.value}
-                      className={sort === option.value ? "active" : ""}
-                      onClick={() => setSort(option.value)}
+                      type="button"
+                      className="btn btn-ghost btn-square btn-xs text-faint hover:text-ink"
+                      title="收起筛选"
+                      aria-label="收起筛选"
+                      onClick={() => setFiltersOpen(false)}
                     >
-                      {option.label}
+                      <Icon name="close" size={11} />
                     </button>
-                  ))}
-                </div>
-              </div>
-              {TAG_CATEGORIES.map((category) => (
-                <div className="mb-2 last:mb-0" key={category.name}>
+                  </div>
+                )}
+                <div className="mb-2">
                   <h4 className="px-2 pt-1 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-faint uppercase">
-                    {category.name}
+                    排序
                   </h4>
                   <div className="list-nav">
-                    {category.children.map((child) => (
+                    {SORTS.map((option) => (
                       <button
-                        key={child.tag}
-                        className={tag === child.tag ? "active" : ""}
-                        onClick={() => setTag(tag === child.tag ? "" : child.tag)}
+                        key={option.value}
+                        className={sort === option.value ? "active" : ""}
+                        onClick={() => {
+                          setSort(option.value);
+                          if (compactBrowse) setFiltersOpen(false);
+                        }}
                       >
-                        {child.name}
+                        {option.label}
                       </button>
                     ))}
                   </div>
                 </div>
-              ))}
-            </aside>
+                {TAG_CATEGORIES.map((category) => (
+                  <div className="mb-2 last:mb-0" key={category.name}>
+                    <h4 className="px-2 pt-1 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-faint uppercase">
+                      {category.name}
+                    </h4>
+                    <div className="list-nav">
+                      {category.children.map((child) => (
+                        <button
+                          key={child.tag}
+                          className={tag === child.tag ? "active" : ""}
+                          onClick={() => {
+                            setTag(tag === child.tag ? "" : child.tag);
+                            if (compactBrowse) setFiltersOpen(false);
+                          }}
+                        >
+                          {child.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </aside>
+            )}
 
             {/* 主区：工具栏 + 卡片网格（唯一滚动容器） */}
             <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {compactBrowse && (
+                  <GlassButton
+                    size="sm"
+                    className={cx((filtersOpen || tag) && "btn-on")}
+                    title="展开排序与标签筛选"
+                    aria-expanded={filtersOpen}
+                    onClick={() => setFiltersOpen((open) => !open)}
+                  >
+                    <Icon name="sort" size={13} />
+                    筛选
+                    {tag && (
+                      <span className="ml-0.5 max-w-[72px] truncate rounded-[5px] bg-[color-mix(in_srgb,var(--accent)_18%,transparent)] px-1 py-px font-mono text-[10px] leading-none text-[var(--accent)]">
+                        {tag}
+                      </span>
+                    )}
+                  </GlassButton>
+                )}
                 {dataSource === "zhrradiant" ? (
                   <span className="chip shrink-0" title="ZHR 接口不支持按物品/合集筛选，返回全部类型">
                     全部类型
@@ -1681,7 +1857,7 @@ export function WorkshopPanel({
                     ]}
                   />
                 )}
-                <div className="relative min-w-0 flex-1">
+                <div className="relative min-w-[160px] flex-1 2xl:max-w-[560px]">
                   <Icon
                     name="search"
                     size={13}
@@ -1722,8 +1898,13 @@ export function WorkshopPanel({
                 </GlassButton>
               </div>
 
-              <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto pr-0.5" onScroll={handleGridScroll}>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(158px,1fr))] gap-2.5">
+              <div
+                ref={listScrollRef}
+                data-workshop-scroll
+                className="min-h-0 flex-1 overflow-y-auto pr-0.5"
+                onScroll={handleGridScroll}
+              >
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,158px),1fr))] gap-2.5">
                   {items.map((item) => {
                     const state = downloadStateOf(item.publishedFileId);
                     const busy = cardBusyIds.includes(item.publishedFileId);
@@ -1862,10 +2043,37 @@ export function WorkshopPanel({
                     加载中…
                   </p>
                 )}
-                {!loadingList && items.length === 0 && (
+                {!loadingList && listError && items.length === 0 && (
+                  <EmptyState
+                    icon="alert"
+                    title="工坊列表加载失败"
+                    desc={listError}
+                    action={
+                      <GlassButton size="sm" onClick={() => void loadList(1, true)}>
+                        <Icon name="refresh" size={13} />
+                        重试
+                      </GlassButton>
+                    }
+                  />
+                )}
+                {!loadingList && listError && items.length > 0 && (
+                  <p className="flex items-center justify-center gap-2 py-4 text-[11px] text-faint">
+                    <span className="min-w-0 truncate" title={listError}>
+                      加载失败：{listError}
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 text-[var(--accent)] hover:underline"
+                      onClick={() => void loadList(pageRef.current + 1, false)}
+                    >
+                      重试
+                    </button>
+                  </p>
+                )}
+                {!loadingList && !listError && items.length === 0 && (
                   <EmptyState icon="download" title="未找到相关结果" desc="换个关键词，或重置筛选条件再试。" />
                 )}
-                {!loadingList && items.length > 0 && !hasMore && (
+                {!loadingList && !listError && items.length > 0 && !hasMore && (
                   <p className="py-4 text-center text-[11px] text-faint">已经到底了</p>
                 )}
               </div>
@@ -1874,7 +2082,7 @@ export function WorkshopPanel({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5">
             <div className="flex shrink-0 items-center gap-2">
-              <div className="relative min-w-0 flex-1">
+              <div className="relative min-w-0 flex-1 2xl:max-w-[720px]">
                 <Icon
                   name="download"
                   size={13}

@@ -343,7 +343,7 @@ export function ConflictFilePreviewDialog({ group, file, onClose, onNotify }: Pr
                     disabled={exporting || uploading}
                     title="把模型（LOD0 · 绑定姿势）导出为 OBJ 文件"
                   >
-                    <Icon name="download" size={12} />
+                    <Icon name="export" size={12} />
                     {exporting ? "导出中…" : "导出 OBJ"}
                   </GlassButton>
                 )}

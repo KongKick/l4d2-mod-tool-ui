@@ -29,6 +29,10 @@
 
   --radius-card: var(--radius);
   --radius-panel: var(--radius-lg);
+
+  /* 超宽断点（3xl = 1920px）：2K / 4K 窗口最大化时启用更宽的表单分栏；
+     必须定义在 @theme 里才能和 sm/2xl 等命名断点一起按升序排列（任意 min-[..] 变体会排在命名断点之前被覆盖） */
+  --breakpoint-3xl: 120rem;
 }
 
 /* ---------- 兜底变量（主题未加载时仍可读） ---------- */
@@ -570,6 +574,55 @@ select.field {
     calc(100% - 10px) 14px;
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
+}
+
+/* ============================================================
+   AI 助手输入区（.agent-composer）
+   整体一个毛玻璃输入盒：上方多行输入，下方工具行（快捷键提示 + 发送 / 停止）。
+   聚焦高亮与 .field 同款；窗口最大化时随对话列一起铺满，不再是小号居中盒子。
+   ============================================================ */
+
+.agent-composer {
+  border: 1px solid var(--border);
+  background: var(--inset);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.agent-composer:hover {
+  border-color: var(--border-strong);
+}
+
+.agent-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--inset-2);
+  box-shadow: var(--glow);
+}
+
+.agent-composer:has(textarea:disabled) {
+  opacity: 0.55;
+}
+
+.agent-composer-input {
+  display: block;
+  width: 100%;
+  min-height: 74px;
+  max-height: 180px;
+  padding: 10px 14px 4px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.agent-composer-input::placeholder {
+  color: var(--text-faint);
 }
 
 /* ============================================================
@@ -1921,8 +1974,8 @@ input.checkbox:disabled {
   animation: agent-detail-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-/* 智能体配置：顶部标签切换时，下方内容按标签的左右顺序横向滑入。
-   往右侧标签切从右边进、往左侧标签切从左边进；位移控制在 22px，只做方向暗示，不做整屏横移。 */
+/* 智能体配置：顶部标签切换、高级配置的「拓扑视图 ↔ 表单配置」切换共用这套横向滑入。
+   往右侧选项切从右边进、往左侧选项切从左边进；位移控制在 22px，只做方向暗示，不做整屏横移。 */
 @keyframes agent-tab-in-forward {
   from {
     opacity: 0;
@@ -1951,6 +2004,66 @@ input.checkbox:disabled {
 
 .agent-tab-enter-backward {
   animation: agent-tab-in-backward 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* 拓扑画布缩放：− / + / 100% 的缩放过渡由组件用 rAF 逐帧写 zoom（不依赖 CSS transition: zoom）；
+   百分比读数每次变化轻弹一下，给缩放一个即时反馈。 */
+@keyframes agent-zoom-pct-pop {
+  from {
+    opacity: 0.35;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-zoom-pct {
+  display: inline-block;
+  animation: agent-zoom-pct-pop 0.18s ease-out;
+}
+
+/* 拓扑画布放大占满 / 还原：全屏层从内联画布卡片的矩形展开到铺满窗口，还原时反向收回（共享元素 FLIP）。
+   与项目弹窗打开同一套做法：等比缩放 + 底部裁切 + 圆角过渡，避免非等比拉伸文字；
+   几何变量 --agent-max-dx / dy / scale / clip 由组件在展开前与开始收回时写入全屏层节点。
+   进入 0.36s 快起缓停，收回 0.28s 略快，都保留 backwards / forwards 防止动画前后闪一帧终态。 */
+@keyframes agent-maximize-in {
+  0% {
+    transform: translate3d(var(--agent-max-dx, 0px), var(--agent-max-dy, 0px), 0)
+      scale(var(--agent-max-scale, 1));
+    clip-path: inset(0 0 var(--agent-max-clip, 0%) 0 round 14px);
+    border-radius: 14px;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    clip-path: inset(0 0 0 0 round 0);
+    border-radius: 0;
+  }
+}
+
+@keyframes agent-maximize-out {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    clip-path: inset(0 0 0 0 round 0);
+    border-radius: 0;
+  }
+  100% {
+    transform: translate3d(var(--agent-max-dx, 0px), var(--agent-max-dy, 0px), 0)
+      scale(var(--agent-max-scale, 1));
+    clip-path: inset(0 0 var(--agent-max-clip, 0%) 0 round 14px);
+    border-radius: 14px;
+  }
+}
+
+.agent-max-stage {
+  transform-origin: 0 0;
+  animation: agent-maximize-in 0.36s cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+}
+
+.agent-max-stage.is-closing {
+  animation: agent-maximize-out 0.28s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  pointer-events: none;
 }
 
 /* 从菜单项展开：点击侧栏 / 顶栏入口时，新页面像手机里的整页容器一样，
@@ -2332,6 +2445,16 @@ input.checkbox:disabled {
   transition: none;
 }
 
+/* 拓扑画布缩放：减少动效时读数不弹；放大占满 / 还原不做展开收回动画（组件同时直接切换阶段） */
+:root[data-motion="reduced"] .agent-zoom-pct {
+  animation: none;
+}
+
+:root[data-motion="reduced"] .agent-max-stage,
+:root[data-motion="reduced"] .agent-max-stage.is-closing {
+  animation: none;
+}
+
 :root[data-motion="reduced"] .subpage-about,
 :root[data-motion="reduced"] .subpage-about::before,
 :root[data-motion="reduced"] .subpage-vpk,
@@ -2408,6 +2531,30 @@ input.checkbox:disabled {
 
 .workshop-detail-body {
   animation: workshop-detail-body-in 0.18s ease-out both;
+  /* 以详情面板自身宽度作为容器查询依据：侧栏 + 窄窗口时先上下堆叠，避免右侧信息列被挤扁 */
+  container-type: inline-size;
+}
+
+/* 详情页左右布局跟随面板实际宽度，而不是窗口断点（左侧导航占 218px 时窗口宽不等于可用宽度） */
+.workshop-detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workshop-detail-media {
+  min-width: 0;
+}
+
+@container (min-width: 860px) {
+  .workshop-detail-main {
+    flex-direction: row;
+  }
+
+  .workshop-detail-media {
+    flex: 0 0 56%;
+    width: 56%;
+  }
 }
 
 :root[data-motion="reduced"] .workshop-list-layer {
@@ -2767,6 +2914,20 @@ input.checkbox:disabled {
   font-weight: 600;
   gap: 3px;
   white-space: nowrap;
+}
+
+/* 窄窗口下的工坊分类浮层：叠加在主题实底上形成不透明底色，
+   即使机器不执行 backdrop-filter，压在工具栏和卡片上方时文字依然清晰 */
+.workshop-filter-popover {
+  background:
+    linear-gradient(var(--inset-2), var(--inset-2)),
+    var(--bg-b);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--glass-hi),
+    var(--shadow-lg);
+  -webkit-backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
+  backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
 }
 
 /* 冲突文件行内「打开」：压在文件路径右侧，保持行高紧凑 */

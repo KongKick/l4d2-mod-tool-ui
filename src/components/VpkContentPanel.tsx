@@ -2692,7 +2692,7 @@ export function VpkContentPanel({
       <div className="flex min-h-0 flex-1 flex-col">
         <section className="glass-card flex min-h-[360px] min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-3 py-2.5">
-            <div className="relative min-w-[150px] flex-1">
+            <div className="relative min-w-[150px] flex-1 2xl:max-w-[560px]">
               <Icon
                 name="search"
                 size={13}
@@ -2767,7 +2767,7 @@ export function VpkContentPanel({
                       : "外部卷条目暂不支持导出"
                   }
                 >
-                  <Icon name="download" size={12} />
+                  <Icon name="export" size={12} />
                   {exporting ? "导出中…" : "导出 .nut"}
                 </GlassButton>
               )}
@@ -2784,7 +2784,7 @@ export function VpkContentPanel({
                       : "外部卷条目暂不支持导出"
                   }
                 >
-                  <Icon name="download" size={12} />
+                  <Icon name="export" size={12} />
                   {exporting ? "导出中…" : "导出 OBJ"}
                 </GlassButton>
               )}
@@ -2904,7 +2904,7 @@ export function VpkContentPanel({
                       disabled={exporting}
                       title="把解密后的 .nuc 源码另存为 .nut 文件"
                     >
-                      <Icon name="download" size={12} />
+                      <Icon name="export" size={12} />
                       {exporting ? "导出中…" : "导出 .nut"}
                     </GlassButton>
                   )}
@@ -2916,7 +2916,7 @@ export function VpkContentPanel({
                       disabled={exporting}
                       title="把模型（LOD0 · 绑定姿势）导出为 OBJ 文件"
                     >
-                      <Icon name="download" size={12} />
+                      <Icon name="export" size={12} />
                       {exporting ? "导出中…" : "导出 OBJ"}
                     </GlassButton>
                   )}

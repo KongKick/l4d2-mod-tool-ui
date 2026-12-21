@@ -293,7 +293,7 @@ export function ConflictTextDialog({ group, file, onClose, onNotify }: Props) {
                 disabled={exporting || loading || Boolean(error)}
                 title="把解密后的 .nuc 源码另存为 .nut 文件"
               >
-                <Icon name="download" size={12} />
+                <Icon name="export" size={12} />
                 {exporting ? "导出中…" : "导出 .nut"}
               </GlassButton>
             )}

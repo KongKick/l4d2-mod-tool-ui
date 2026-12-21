@@ -522,7 +522,7 @@ export function RecyclePanel({ onNotify, onRestored, active = true }: Props) {
       {/* 筛选条 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
         {/* 搜索：自适应铺满剩余宽度，与快照页一致；命中字段由 SEARCH_FIELDS 按条目类型声明 */}
-        <div className="relative min-w-[180px] flex-1">
+        <div className="relative min-w-[180px] flex-1 2xl:max-w-[560px]">
           <Icon
             name="search"
             size={13}
@@ -556,9 +556,10 @@ export function RecyclePanel({ onNotify, onRestored, active = true }: Props) {
             <button
               type="button"
               className={cx(
-                "flex h-[26px] w-[70px] shrink-0 items-center justify-center rounded-[8px] border text-[11px] transition-colors",
+                "flex h-[30px] w-[70px] shrink-0 items-center justify-center rounded-[9px] border text-[12px] font-semibold transition-colors",
+                "disabled:cursor-not-allowed disabled:opacity-40",
                 selected.size > 0
-                  ? "border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  ? "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[color-mix(in_srgb,var(--accent)_80%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)]"
                   : "border-line bg-[var(--card-bg-soft)] text-dim hover:text-ink",
               )}
               onClick={toggleSelectAll}

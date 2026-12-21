@@ -929,7 +929,7 @@ export function ModList({
       { id: "tags", label: "批量设置标签", icon: "tag", disabled: batchRunning || booting },
       { id: "share", label: "分享物品", icon: "share", disabled: batchRunning || booting },
       "divider",
-      { id: "export", label: "导出 ZIP", icon: "download", disabled: exportBusy },
+      { id: "export", label: "导出 ZIP", icon: "export", disabled: exportBusy },
       { id: "move", label: "移动文件", icon: "folder", disabled: batchRunning || booting },
       { id: "delete", label: "批量删除", icon: "trash", tone: "danger", disabled: batchRunning || booting },
     );
@@ -1321,8 +1321,8 @@ export function ModList({
         {/* 筛选条：搜索 + 归属 + 一级标签 + 二级标签 + 状态，全部收进一行，
             下拉式筛选替掉分段控件以节省横向空间 */}
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
-          {/* 搜索框可一直压缩：窗口变窄时先牺牲它，保证右侧筛选器始终完整可见 */}
-          <div className="relative min-w-0 flex-1">
+          {/* 搜索框可一直压缩：窗口变窄时先牺牲它，保证右侧筛选器始终完整可见；超宽窗口（2xl）封顶不被拉长 */}
+          <div className="relative min-w-0 flex-1 2xl:max-w-[560px]">
             <Icon
               name="search"
               size={13}

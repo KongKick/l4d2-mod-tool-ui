@@ -703,8 +703,8 @@ export function DownloadPanel({ onNotify, onDownloaded, active = true }: Props) 
 
       {/* 搜索 + 状态筛选：与标题分开一行，避免元信息、搜索框、按钮互相挤压 */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-        {/* 宽度要放得下完整 placeholder：提示由字段清单拼出，字段增加后同步变长 */}
-        <div className="relative min-w-[220px] flex-1">
+        {/* 宽度要放得下完整 placeholder：提示由字段清单拼出，字段增加后同步变长；超宽窗口（2xl）封顶 */}
+        <div className="relative min-w-[220px] flex-1 2xl:max-w-[560px]">
           <Icon
             name="search"
             size={13}
