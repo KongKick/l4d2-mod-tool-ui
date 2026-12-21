@@ -2383,6 +2383,8 @@ export interface AgentConfigItem {
   agentName: string;
   /** 智能体描述；后端可能返回 null */
   agentDesc?: string | null;
+  /** 当前运行实例对应的配置版本号；变更后前端需要重建会话 */
+  configRevision?: number | null;
 }
 
 /** 对话请求体；对应 ChatRequestDTO */
@@ -2414,10 +2416,250 @@ export async function createAgentSession(agentId: string, userId: string): Promi
   return data.sessionId;
 }
 
-/** 普通（非流式）对话：一次返回完整回复文本 */
+/** 普通（非流式）对话：一次返回完整回复。 */
 export async function chatAgent(payload: AgentChatPayload): Promise<string> {
   const data = await apiPost<{ content?: string | null } | null>("/api/v1/chat", payload);
   return data?.content ?? "";
+}
+
+/* ============================================================
+   AI 智能体配置管理（后端 AiAgentConfigController）
+   接口：/api/v1/aiAgent/configs、/configs/{id}、/apply、/options
+   ============================================================ */
+
+/** 远程 MCP：SSE 协议参数 */
+export interface AgentMcpSseConfig {
+  name?: string | null;
+  baseUri?: string | null;
+  sseEndpoint?: string | null;
+  requestTimeout?: number | null;
+  [key: string]: unknown;
+}
+
+/** 远程 MCP：Streamable HTTP 协议参数 */
+export interface AgentMcpStreamableHttpConfig {
+  name?: string | null;
+  baseUri?: string | null;
+  headers?: string | null;
+  requestTimeout?: number | null;
+  [key: string]: unknown;
+}
+
+/** 远程 MCP：stdio 子进程参数（commend 字段名沿用后端既有拼写） */
+export interface AgentMcpStdioConfig {
+  name?: string | null;
+  requestTimeout?: number | null;
+  serverParameters?: {
+    commend?: string | null;
+    args?: string[] | null;
+    env?: Record<string, string> | null;
+  } | null;
+  [key: string]: unknown;
+}
+
+/** 智能体 MCP 工具配置（local 与远程字段互斥，保留未知字段透传） */
+export interface AgentToolMcp {
+  local?: { name?: string } | null;
+  sse?: AgentMcpSseConfig | null;
+  stdio?: AgentMcpStdioConfig | null;
+  streamableHttp?: AgentMcpStreamableHttpConfig | null;
+  [key: string]: unknown;
+}
+
+/** 智能体技能配置 */
+export interface AgentSkill {
+  type?: string | null;
+  path?: string | null;
+}
+
+/** 子智能体定义 */
+export interface AgentSubAgentConfig {
+  name?: string | null;
+  instruction?: string | null;
+  description?: string | null;
+  outputKey?: string | null;
+}
+
+/** 工作流定义 */
+export interface AgentWorkflowConfig {
+  type?: string | null;
+  name?: string | null;
+  description?: string | null;
+  maxIterations?: number | null;
+  subAgents?: string[] | null;
+}
+
+/** 智能体完整配置；对应后端 AiAgentConfigDTO（apiKey 对外恒为 null） */
+export interface AgentConfigData {
+  isEnabled?: boolean | null;
+  appName?: string | null;
+  agent?: {
+    agentId?: string | null;
+    agentName?: string | null;
+    agentDesc?: string | null;
+  } | null;
+  module?: {
+    aiApi?: {
+      baseUrl?: string | null;
+      apiKey?: string | null;
+      completionsPath?: string | null;
+      embeddingsPath?: string | null;
+    } | null;
+    chatModel?: {
+      model?: string | null;
+      toolMcpList?: AgentToolMcp[] | null;
+      skillList?: AgentSkill[] | null;
+    } | null;
+    agents?: AgentSubAgentConfig[] | null;
+    agentWorkflows?: AgentWorkflowConfig[] | null;
+    runner?: {
+      agentName?: string | null;
+      pluginNameList?: string[] | null;
+    } | null;
+  } | null;
+}
+
+/** 配置列表项；对应 AiAgentConfigSummaryDTO */
+export interface AgentConfigSummary {
+  agentId: string;
+  agentName?: string | null;
+  agentDesc?: string | null;
+  enabled?: boolean | null;
+  /** 配置来源：YAML（只读）/ CUSTOM（可编辑） */
+  source?: string | null;
+  model?: string | null;
+  revision?: number | null;
+  /** READY / FAILED / DISABLED / NOT_LOADED */
+  status?: string | null;
+  error?: string | null;
+}
+
+/** 配置编辑详情；对应 AiAgentConfigDetailDTO */
+export interface AgentConfigDetail {
+  agentId: string;
+  agentName?: string | null;
+  agentDesc?: string | null;
+  enabled?: boolean | null;
+  /** 配置来源：YAML（只读，仅可启停）/ CUSTOM（可编辑） */
+  source?: string | null;
+  revision?: number | null;
+  status?: string | null;
+  error?: string | null;
+  apiKeySet?: boolean | null;
+  config: AgentConfigData;
+}
+
+/** 保存配置请求；对应 AiAgentConfigSaveRequestDTO */
+export interface SaveAgentConfigPayload {
+  config: AgentConfigData;
+  /** 留空或 null 表示不修改已保存的密钥 */
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+  expectedRevision?: number | null;
+}
+
+/** 保存 YAML 智能体自定义项请求；对应 AiAgentConfigCustomRequestDTO。null 字段表示不修改该项 */
+export interface SaveAgentCustomPayload {
+  /** 展示名称；留空或 null 表示保持不变 */
+  agentName?: string | null;
+  /** 模型接口 Base URL；null 表示保持不变 */
+  baseUrl?: string | null;
+  /** 新的 API Key；null/留空表示沿用已保存密钥 */
+  apiKey?: string | null;
+  /** true 表示清除已保存的 API Key */
+  clearApiKey?: boolean | null;
+  /** Completions 路径；null 表示保持不变 */
+  completionsPath?: string | null;
+  /** Embeddings 路径；null 表示保持不变 */
+  embeddingsPath?: string | null;
+  /** 模型名称；null 表示保持不变 */
+  model?: string | null;
+  /** 完整 MCP 列表（本地 + 远程） */
+  toolMcpList: AgentToolMcp[];
+  /** 技能目录列表 */
+  skillList: AgentSkill[];
+  /** 前端读取到的版本号，用于乐观并发保护 */
+  expectedRevision?: number | null;
+}
+
+/** 内置 MCP 工具候选项 */
+export interface McpServiceOption {
+  /** Bean 名（后端 local.name 标识） */
+  name: string;
+  /** 后端 @McpServiceMeta 提供的中文展示名，未配置时退回 Bean 名 */
+  displayName?: string | null;
+  /** 后端 @McpServiceMeta 提供的一句话主题摘要 */
+  summary?: string | null;
+  tools: { name?: string | null; description?: string | null }[];
+}
+
+/** 配置候选项；对应 AiAgentConfigOptionsDTO */
+export interface AgentConfigOptions {
+  localMcpServices: McpServiceOption[];
+  pluginNames: string[];
+}
+
+/** 查询全部智能体配置摘要 */
+export async function listAgentConfigs(): Promise<AgentConfigSummary[]> {
+  const list = await apiGet<AgentConfigSummary[] | null>("/api/v1/aiAgent/configs");
+  return list ?? [];
+}
+
+/** 查询单个智能体配置详情（不含密钥明文） */
+export function getAgentConfig(agentId: string): Promise<AgentConfigDetail> {
+  return apiGet<AgentConfigDetail>(`/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}`);
+}
+
+/** 保存并立即应用配置；成功即热更新运行实例 */
+export function saveAgentConfig(agentId: string, payload: SaveAgentConfigPayload): Promise<AgentConfigDetail> {
+  return apiPut<AgentConfigDetail>(`/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}`, payload);
+}
+
+/** 重新应用数据库中已保存的配置 */
+export function applyAgentConfig(agentId: string): Promise<AgentConfigDetail> {
+  return apiPost<AgentConfigDetail>(`/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/apply`, {});
+}
+
+/** 仅修改展示名称：agentId 与其余配置不变，YAML 只读配置也允许调用 */
+export function renameAgentConfig(
+  agentId: string,
+  payload: { agentName: string; expectedRevision?: number | null },
+): Promise<AgentConfigDetail> {
+  return apiPost<AgentConfigDetail>(
+    `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/name`,
+    payload,
+  );
+}
+
+/** 保存 YAML 智能体的展示名称、模型接入、MCP 与技能；提示词/工作流/Runner 等基础结构保持只读 */
+export function saveAgentCustomConfig(
+  agentId: string,
+  payload: SaveAgentCustomPayload,
+): Promise<AgentConfigDetail> {
+  return apiPut<AgentConfigDetail>(
+    `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/custom`,
+    payload,
+  );
+}
+
+/** 切换启用状态：只改启用标记并立即热更新，不修改配置内容（YAML 只读配置也通过此接口启停） */
+export function setAgentConfigEnabled(
+  agentId: string,
+  payload: { enabled: boolean; expectedRevision?: number | null },
+): Promise<AgentConfigDetail> {
+  return apiPost<AgentConfigDetail>(
+    `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/enabled`,
+    payload,
+  );
+}
+
+/** 查询可挂载的内置 MCP 工具与插件候选项 */
+export async function getAgentConfigOptions(): Promise<AgentConfigOptions> {
+  const data = await apiGet<AgentConfigOptions | null>("/api/v1/aiAgent/options");
+  return {
+    localMcpServices: data?.localMcpServices ?? [],
+    pluginNames: data?.pluginNames ?? [],
+  };
 }
 
 /** 流式对话 SSE 数据帧类型：thinking=思考过程增量，content=正式回答增量，done=结束，error=错误 */

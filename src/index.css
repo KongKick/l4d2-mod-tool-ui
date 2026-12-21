@@ -1903,6 +1903,56 @@ input.checkbox:disabled {
   animation: page-enter 0.22s cubic-bezier(0.4, 0, 0.2, 1) backwards;
 }
 
+/* 智能体配置：左侧切换智能体 / 新建配置时，右侧详情整块重新挂载并「轻抬淡入」。
+   同属同级内容切换，沿用 page-enter 的上浮语言，不做左右滑屏；
+   位移略大、缓出更慢，让「换了对象」比普通页切换更易察觉但不抢注意力。 */
+@keyframes agent-detail-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-detail-enter {
+  animation: agent-detail-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* 智能体配置：顶部标签切换时，下方内容按标签的左右顺序横向滑入。
+   往右侧标签切从右边进、往左侧标签切从左边进；位移控制在 22px，只做方向暗示，不做整屏横移。 */
+@keyframes agent-tab-in-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes agent-tab-in-backward {
+  from {
+    opacity: 0;
+    transform: translate3d(-22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.agent-tab-enter-forward {
+  animation: agent-tab-in-forward 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.agent-tab-enter-backward {
+  animation: agent-tab-in-backward 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
 /* 从菜单项展开：点击侧栏 / 顶栏入口时，新页面像手机里的整页容器一样，
    先以被点菜单项宽度露出一整列页面（连同页头），再从左向右展开到整个内容区。
    页面内容本身不缩放，文字始终按最终尺寸排版，避免“缩略图放大”的观感。
@@ -2159,6 +2209,112 @@ input.checkbox:disabled {
   z-index: 1;
 }
 
+/* AI 助手：对话 ↔ 智能体配置。配置页是二级页面，沿用「设置 → 关于 / VPK」的整页滑动舞台：
+   对话页留在原位只做轻微视差后退（-26px），配置页从右侧整页滑入、返回时向右滑出。
+   两页都是真实 DOM，返回时聊天的滚动位置与输入草稿原样保留。
+   舞台本身不做额外裁切：外层 Panel 已是 overflow:hidden，不重复套裁切层。 */
+.agent-chat-layer {
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.agent-chat-layer.is-pushed {
+  transform: translate3d(-26px, 0, 0);
+}
+
+/* 停稳后把对话页从可见性里摘掉，避免从配置页的透明区域透出来 */
+.agent-chat-layer.is-cloaked {
+  visibility: hidden;
+}
+
+/* 返回比进入略快，对话页的回位与配置页的滑出同帧同步 */
+.agent-stage.is-closing .agent-chat-layer {
+  transition-duration: 0.3s;
+}
+
+.agent-config-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  transform: translate3d(100%, 0, 0);
+  transition: transform 0.34s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.agent-config-layer.is-open {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+
+.agent-config-layer.is-closing {
+  transition-duration: 0.3s;
+}
+
+/* 滑动过程中铺一层主题底色完整盖住下面的对话页；停稳后淡出，
+   露出外层 Panel 的毛玻璃与壁纸（与关于页、VPK 页的临时底面同一套做法）。 */
+.agent-config-layer::before {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(
+    152deg,
+    var(--bg-a) 0%,
+    var(--bg-b) 46%,
+    var(--bg-c) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.agent-config-layer.is-covered::before {
+  opacity: 1;
+}
+
+.agent-config-layer.is-cover-instant::before {
+  transition: none;
+}
+
+/* 左缘投影：配置页滑动时把两层的层级关系表现出来，静止后随底面一起消失 */
+.agent-config-layer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  width: 28px;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.28), transparent);
+  opacity: 0;
+  transform: translateX(-100%);
+  transition: opacity 0.18s ease;
+}
+
+.agent-config-layer.is-open.is-covered::after,
+.agent-config-layer.is-closing.is-covered::after {
+  opacity: 1;
+}
+
+.agent-config-layer.is-cover-instant::after {
+  transition: none;
+}
+
+.agent-config-layer > * {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-motion="reduced"] .agent-chat-layer,
+:root[data-motion="reduced"] .agent-config-layer,
+:root[data-motion="reduced"] .agent-config-layer::before,
+:root[data-motion="reduced"] .agent-config-layer::after {
+  transition: none;
+}
+
 :root[data-motion="reduced"] .page-enter,
 :root[data-motion="reduced"] .page-nav-enter,
 :root[data-motion="reduced"] .page-nav-enter-top,
@@ -2166,6 +2322,14 @@ input.checkbox:disabled {
 :root[data-motion="reduced"] .popup-from-trigger,
 :root[data-motion="reduced"] .popup-backdrop {
   animation: none;
+}
+
+/* 智能体配置右侧详情：减少动效时直接切换，连同加载期间的压暗过渡、标签切换动画一起关闭 */
+:root[data-motion="reduced"] .agent-detail-enter,
+:root[data-motion="reduced"] .agent-tab-enter-forward,
+:root[data-motion="reduced"] .agent-tab-enter-backward {
+  animation: none;
+  transition: none;
 }
 
 :root[data-motion="reduced"] .subpage-about,

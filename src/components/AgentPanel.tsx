@@ -20,11 +20,14 @@ import {
   queryAiAgentConfigList,
   type AgentConfigItem,
 } from "../api";
+import { AgentConfigPanel } from "./AgentConfigPanel";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
 import { MarkdownContent } from "./MarkdownContent";
 import { EmptyState, Panel, Segmented } from "./ui";
+import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { cx } from "../lib/cx";
+import { prefersReducedMotion } from "../lib/motion";
 
 interface Props {
   onNotify: (msg: string) => void;
@@ -36,6 +39,12 @@ interface Props {
 
 /** 对话模式：stream 走 /chatStream 流式读取，sync 走 /chat 一次性返回 */
 type ChatMode = "stream" | "sync";
+
+/**
+ * 配置页生命周期：closed 未挂载；opening 正从右侧滑入；open 已停稳；
+ * closing 正向右侧滑出（滑完才卸载）。
+ */
+type ConfigPhase = "closed" | "opening" | "open" | "closing";
 
 interface ChatMessage {
   id: number;
@@ -61,6 +70,17 @@ function newUserId(): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 智能体胶囊的悬浮卡片内容：名称 + ID + 描述，替代原生 title 的系统黄框 */
+function agentCardContent(agent: AgentConfigItem): HoverCardContent {
+  const desc = (agent.agentDesc ?? "").trim();
+  return {
+    icon: "sparkle",
+    title: agent.agentName || agent.agentId,
+    subtitle: agent.agentName ? agent.agentId : undefined,
+    desc: desc || undefined,
+  };
 }
 
 function isAbortError(error: unknown): boolean {
@@ -153,9 +173,21 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadingAgents, setLoadingAgents] = useState(false);
+  /**
+   * 智能体配置页作为二级页面从右侧滑入 / 滑出（参照「设置 → 关于」）：
+   * 对话页始终保留在底层 DOM，返回时聊天滚动位置与输入草稿原样都在。
+   */
+  const [configPhase, setConfigPhase] = useState<ConfigPhase>("closed");
+  const [configSlide, setConfigSlide] = useState(false);
+  const [configCoverInstant, setConfigCoverInstant] = useState(false);
 
   const busyRef = useRef(false);
   const loadingRef = useRef(false);
+  const configRafRef = useRef<number | null>(null);
+  const configTimerRef = useRef<number | null>(null);
+  // 供 loadAgents 与当前值比较：配置版本变化（热更新/禁用）时自动作废旧会话
+  const agentsRef = useRef<AgentConfigItem[]>([]);
+  const agentIdRef = useRef("");
   // 每次发送自增；新会话/中止后旧请求的回调据此丢弃，避免串台
   const runSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -163,6 +195,12 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const selectedAgent = agents.find((item) => item.agentId === agentId) ?? null;
+  /** 智能体胶囊的悬浮卡片：portal 到 body，不被顶栏或横向滚动容器裁切 */
+  const agentCard = useHoverCard();
+
+  useEffect(() => {
+    agentIdRef.current = agentId;
+  }, [agentId]);
 
   const loadAgents = useCallback(async () => {
     if (loadingRef.current) return;
@@ -171,11 +209,35 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
     setAgentsError(null);
     try {
       const list = await queryAiAgentConfigList();
+      const currentId = agentIdRef.current;
+      const prevSelected = agentsRef.current.find((item) => item.agentId === currentId);
+      const nextSelected = list.find((item) => item.agentId === currentId);
+      // 配置热更新或当前智能体被禁用/装配失败时，旧 Runner 与会话已失效：清空对话并换新 userId
+      const currentChanged =
+        Boolean(currentId) &&
+        prevSelected !== undefined &&
+        (!nextSelected ||
+          (prevSelected.configRevision ?? null) !== (nextSelected.configRevision ?? null));
+      if (currentChanged) {
+        invalidateRun();
+        setMessages([]);
+        setSessionId("");
+        setUserId(newUserId());
+        setInput("");
+        onNotify(
+          nextSelected
+            ? "智能体配置已更新，已自动开启新会话"
+            : "当前智能体已停用或不可用，已切换可用智能体",
+        );
+      }
+      agentsRef.current = list;
       setAgents(list);
       setAgentsLoaded(true);
       setAgentId((prev) => {
         if (prev && list.some((item) => item.agentId === prev)) return prev;
-        return list[0]?.agentId ?? "";
+        const nextId = list[0]?.agentId ?? "";
+        agentIdRef.current = nextId;
+        return nextId;
       });
     } catch (e) {
       const text = errorText(e);
@@ -198,6 +260,21 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
+  /** 清理配置页过渡的 rAF 与定时器（重复打开 / 打断返回都先清一次） */
+  function clearConfigTimers() {
+    if (configRafRef.current !== null) {
+      window.cancelAnimationFrame(configRafRef.current);
+      configRafRef.current = null;
+    }
+    if (configTimerRef.current !== null) {
+      window.clearTimeout(configTimerRef.current);
+      configTimerRef.current = null;
+    }
+  }
+
+  // 组件卸载时清掉过渡定时器，避免回调落到已卸载的组件
+  useEffect(() => clearConfigTimers, []);
+
   /** 中止当前请求并让它的后续回调全部失效 */
   function invalidateRun() {
     runSeqRef.current += 1;
@@ -211,6 +288,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
   function switchAgent(nextAgentId: string) {
     if (nextAgentId === agentId || busy) return;
     invalidateRun();
+    agentIdRef.current = nextAgentId;
     setAgentId(nextAgentId);
     setMessages([]);
     setSessionId("");
@@ -322,8 +400,75 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
     }
   }
 
+  /**
+   * 打开配置：对话页在原位轻微后退，配置页作为二级页面从右侧整页滑入。
+   * 进入 0.34s，先等配置层在屏幕外完成首次绘制再开始过渡，避免首帧闪现。
+   */
+  function openConfig() {
+    clearConfigTimers();
+    setConfigPhase("opening");
+    setConfigSlide(false);
+    setConfigCoverInstant(false);
+
+    if (prefersReducedMotion()) {
+      setConfigSlide(true);
+      setConfigPhase("open");
+      return;
+    }
+
+    configRafRef.current = window.requestAnimationFrame(() => {
+      configRafRef.current = window.requestAnimationFrame(() => {
+        setConfigSlide(true);
+        configTimerRef.current = window.setTimeout(() => {
+          setConfigPhase("open");
+          configTimerRef.current = null;
+        }, 360);
+      });
+    });
+  }
+
+  /**
+   * 返回对话：配置页向右滑出（0.3s，比进入略快，和「设置 → 关于」的退回节奏一致），
+   * 滑完后再卸载；对话页 DOM 始终原地保留，露出时滚动位置与输入草稿都还在。
+   */
+  function closeConfig() {
+    clearConfigTimers();
+    // 先让配置层底面立即恢复不透明，避免滑出时对话页从透明缝隙里提前透出来
+    setConfigPhase("closing");
+    setConfigCoverInstant(true);
+    setConfigSlide(false);
+    void loadAgents();
+
+    if (prefersReducedMotion()) {
+      setConfigPhase("closed");
+      return;
+    }
+
+    configTimerRef.current = window.setTimeout(() => {
+      setConfigPhase("closed");
+      configTimerRef.current = null;
+    }, 320);
+  }
+
+  const configMounted = configPhase !== "closed";
+
   return (
     <Panel className="h-full">
+      {/* 对话 ↔ 配置的滑动舞台：两页都是真实 DOM，只移动上层配置页，底层对话页做轻微视差后退 */}
+      <div
+        className={cx(
+          "agent-stage relative flex min-h-0 flex-1 flex-col",
+          configPhase === "closing" && "is-closing",
+        )}
+      >
+      <div
+        className={cx(
+          "agent-chat-layer flex min-h-0 flex-1 flex-col",
+          configSlide && "is-pushed",
+          configPhase === "open" && "is-cloaked",
+        )}
+        aria-hidden={configPhase === "open"}
+      >
       {/* 顶栏：标题 + 智能体切换 + 会话标识 + 操作按钮合并为一行，省掉原来独立的整条状态栏 */}
       <header className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 py-2.5">
         <h2 className="shrink-0 text-[14px] font-semibold text-ink">AI 助手</h2>
@@ -344,7 +489,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
                     busy && "cursor-not-allowed opacity-55",
                   )}
                   disabled={busy}
-                  title={agent.agentDesc || agent.agentName}
+                  {...agentCard.bind(agentCardContent(agent))}
                   onClick={() => switchAgent(agent.agentId)}
                 >
                   {selected && <Icon name="sparkle" size={11} className="shrink-0 text-[var(--accent)]" />}
@@ -397,6 +542,16 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
             <Icon name="plus" size={13} />
             新会话
           </GlassButton>
+          <GlassButton
+            size="sm"
+            variant="ghost"
+            onClick={openConfig}
+            disabled={busy}
+            title="编辑智能体配置（模型、提示词、MCP 工具等）"
+          >
+            <Icon name="settings" size={13} />
+            配置
+          </GlassButton>
         </div>
       </header>
 
@@ -428,7 +583,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
               <EmptyState
                 icon="sparkle"
                 title="还没有可用的智能体"
-                desc="后端配置表 ai.agent.config.tables 为空，或智能体未装配成功。配置并重启后端后点击右上角「刷新」。"
+                desc="还没有已启用并装配成功的智能体。点击顶部「配置」检查配置并启用，或修复装配失败原因后重新应用。"
                 action={
                   <GlassButton size="sm" variant="glass" onClick={() => void loadAgents()}>
                     <Icon name="refresh" size={13} />
@@ -503,6 +658,31 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
           )}
         </div>
       </div>
+      </div>
+
+      {/* 配置页层：叠在对话页之上，滑入/滑出只动这一层；静止时透明，沿用外层 Panel 的玻璃材质 */}
+      {configMounted && (
+        <div
+          className={cx(
+            "agent-config-layer",
+            configSlide && "is-open",
+            configPhase === "closing" && "is-closing",
+            (configPhase === "opening" || configPhase === "closing") && "is-covered",
+            configCoverInstant && "is-cover-instant",
+          )}
+          aria-hidden={configPhase === "closing"}
+        >
+          <AgentConfigPanel
+            onBack={closeConfig}
+            onChanged={() => {
+              void loadAgents();
+            }}
+            onNotify={onNotify}
+          />
+        </div>
+      )}
+      </div>
+      {agentCard.node}
     </Panel>
   );
 }
