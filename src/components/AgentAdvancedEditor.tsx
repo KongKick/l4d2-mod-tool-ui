@@ -15,13 +15,34 @@ import type {
   AgentToolMcp,
   AgentWorkflowConfig,
 } from "../api";
-import { AgentTopologyGraph } from "./AgentTopologyGraph";
-import type { GraphSelection } from "./AgentTopologyGraph";
+import {
+  AgentTopologyGraph,
+  TOPOLOGY_MAX_ZOOM,
+  TOPOLOGY_MIN_ZOOM,
+  clampTopologyZoom,
+} from "./AgentTopologyGraph";
+import type {
+  AgentTopologyGraphHandle,
+  GraphOffsets,
+  GraphSelection,
+} from "./AgentTopologyGraph";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import { cx } from "../lib/cx";
 import { prefersReducedMotion } from "../lib/motion";
+import {
+  analyzeWorkflowConnections,
+  attachChildWithoutConnection,
+  collectAgentConnectionIssues,
+  connectWorkflowConnection,
+  detachChildWithHeal,
+  disconnectWorkflowConnection,
+  renameConnectionReferences,
+  reorderWorkflowChildren,
+  retypeWorkflow,
+} from "../lib/agentWorkflowConnections";
+import type { ConnectionMutationResult } from "../lib/agentWorkflowConnections";
 
 type AgentModule = NonNullable<AgentConfigData["module"]>;
 type AgentChatModel = NonNullable<AgentModule["chatModel"]>;
@@ -63,6 +84,15 @@ function trimOrEmpty(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** 焦点位于输入框/文本域/下拉框或可编辑区域时，Delete 键保持原生编辑行为，不触发节点删除 */
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tagName = target.tagName;
+  if (tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT") return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
 function uniqueName(prefix: string, existing: Iterable<string>): string {
   const used = new Set(Array.from(existing, (name) => name.trim()));
   let index = 1;
@@ -80,6 +110,117 @@ function workflowTypeKey(type?: string | null): WorkflowType {
 function workflowTypeMeta(type?: string | null): { key: WorkflowType; label: string; desc: string } {
   const key = workflowTypeKey(type);
   return WORKFLOW_TYPES.find((item) => item.key === key) ?? WORKFLOW_TYPES[0];
+}
+
+function workflowDefinitionMap(workflows: AgentWorkflowConfig[]): Map<string, AgentWorkflowConfig> {
+  const map = new Map<string, AgentWorkflowConfig>();
+  workflows.forEach((workflow) => {
+    const name = trimOrEmpty(workflow.name);
+    if (name && !map.has(name)) map.set(name, workflow);
+  });
+  return map;
+}
+
+/** 收集某工作流自身及通过 subAgents 可达的所有工作流名称（用于循环引用判断） */
+function collectWorkflowClosure(workflows: AgentWorkflowConfig[], startNameRaw: string): Set<string> {
+  const map = workflowDefinitionMap(workflows);
+  const visited = new Set<string>();
+  const visit = (rawName: string): void => {
+    const name = rawName.trim();
+    if (!name || visited.has(name)) return;
+    visited.add(name);
+    const workflow = map.get(name);
+    if (!workflow) return;
+    for (const sub of workflow.subAgents ?? []) {
+      const subName = trimOrEmpty(sub);
+      if (map.has(subName)) visit(subName);
+    }
+  };
+  visit(startNameRaw);
+  return visited;
+}
+
+/**
+ * 确保被引用的子工作流定义排在目标工作流之前（配置要求工作流只能引用定义在它前面的工作流）。
+ * 仅当原本顺序不满足时，把子工作流及其依赖闭包作为一组按拓扑序移动到目标工作流之前，其它工作流相对顺序不变。
+ */
+function ensureWorkflowBeforeTarget(
+  workflows: AgentWorkflowConfig[],
+  childName: string,
+  parentName: string,
+): AgentWorkflowConfig[] {
+  const childIndex = workflows.findIndex((workflow) => trimOrEmpty(workflow.name) === childName);
+  const parentIndex = workflows.findIndex((workflow) => trimOrEmpty(workflow.name) === parentName);
+  if (childIndex < 0 || parentIndex < 0 || childIndex < parentIndex) return workflows;
+
+  const movingNames = collectWorkflowClosure(workflows, childName);
+  movingNames.add(childName);
+  const moving = workflows.filter((workflow) => movingNames.has(trimOrEmpty(workflow.name)));
+  const remaining = workflows.filter((workflow) => !movingNames.has(trimOrEmpty(workflow.name)));
+
+  const originalOrder = new Map<string, number>();
+  moving.forEach((workflow, index) => {
+    const name = trimOrEmpty(workflow.name);
+    if (name && !originalOrder.has(name)) originalOrder.set(name, index);
+  });
+  const indegree = new Map<string, number>();
+  const dependents = new Map<string, Set<string>>();
+  moving.forEach((workflow) => {
+    const name = trimOrEmpty(workflow.name);
+    if (name && !indegree.has(name)) indegree.set(name, 0);
+  });
+  moving.forEach((workflow) => {
+    const parent = trimOrEmpty(workflow.name);
+    if (!parent) return;
+    for (const sub of workflow.subAgents ?? []) {
+      const child = trimOrEmpty(sub);
+      if (!child || child === parent || !movingNames.has(child) || !indegree.has(child)) continue;
+      const children = dependents.get(child) ?? new Set<string>();
+      if (!children.has(parent)) {
+        children.add(parent);
+        dependents.set(child, children);
+        indegree.set(parent, (indegree.get(parent) ?? 0) + 1);
+      }
+    }
+  });
+
+  const sortByOriginalOrder = (a: AgentWorkflowConfig, b: AgentWorkflowConfig) =>
+    (originalOrder.get(trimOrEmpty(a.name)) ?? 0) - (originalOrder.get(trimOrEmpty(b.name)) ?? 0);
+  const ready = moving
+    .filter((workflow) => (indegree.get(trimOrEmpty(workflow.name)) ?? 0) === 0)
+    .sort(sortByOriginalOrder);
+  const sorted: AgentWorkflowConfig[] = [];
+  while (ready.length > 0) {
+    const current = ready.shift();
+    if (!current) break;
+    sorted.push(current);
+    const currentName = trimOrEmpty(current.name);
+    for (const dependentName of dependents.get(currentName) ?? []) {
+      const next = (indegree.get(dependentName) ?? 0) - 1;
+      indegree.set(dependentName, next);
+      if (next === 0) {
+        const node = moving.find((workflow) => trimOrEmpty(workflow.name) === dependentName);
+        if (node) {
+          ready.push(node);
+          ready.sort(sortByOriginalOrder);
+        }
+      }
+    }
+  }
+  if (sorted.length < moving.length) {
+    const included = new Set(sorted.map((workflow) => trimOrEmpty(workflow.name)));
+    for (const workflow of moving) {
+      const name = trimOrEmpty(workflow.name);
+      if (!included.has(name)) {
+        sorted.push(workflow);
+        included.add(name);
+      }
+    }
+  }
+
+  const targetIndex = remaining.findIndex((workflow) => trimOrEmpty(workflow.name) === parentName);
+  remaining.splice(targetIndex >= 0 ? targetIndex : remaining.length, 0, ...sorted);
+  return remaining;
 }
 
 function remoteToolKind(tool: AgentToolMcp): RemoteKind {
@@ -303,6 +444,7 @@ function WorkflowFields({
     Boolean(trimmedName) && workflowNames.filter((item) => item === trimmedName).length > 1;
   const nameError = !trimmedName ? "名称不能为空" : duplicate ? "工作流名称重复" : null;
   const selectedSubAgents = workflow.subAgents ?? [];
+  const connectionAnalysis = analyzeWorkflowConnections(workflow);
   const agentSet = new Set(agentNames.filter(Boolean));
   const workflowFirstIndex = new Map<string, number>();
   workflowNames.forEach((name, index) => {
@@ -390,7 +532,10 @@ function WorkflowFields({
       )}
 
       <div className="mt-3">
-        <span className={LABEL_CLASS}>子节点执行顺序 subAgents（可嵌套智能体 / 工作流）</span>
+        <span className={LABEL_CLASS}>子节点 subAgents（可嵌套智能体 / 工作流）</span>
+        <span className={HINT_CLASS}>
+          串行 / 循环按连线顺序执行，并行各分支同时执行；新增子节点不会自动连线，需在拓扑画布中手动接线，存在未连线节点时不能保存。
+        </span>
         {selectedSubAgents.length === 0 ? (
           <p className="rounded-[8px] border border-dashed border-[color-mix(in_srgb,var(--danger)_45%,transparent)] px-2.5 py-2 text-[11px] text-[var(--danger)]">
             至少需要选择一个子智能体或子工作流。
@@ -404,6 +549,8 @@ function WorkflowFields({
               const isWorkflowRef = !isAgentRef && workflowRefIndex !== undefined;
               const missing = !isAgentRef && workflowRefIndex === undefined;
               const forwardWorkflow = isWorkflowRef && workflowRefIndex !== undefined && workflowRefIndex >= workflowIndex;
+              const flowDisconnected =
+                connectionAnalysis.explicit && !connectionAnalysis.connectedNames.has(trimmedRef);
               const issue = missing
                 ? trimmedRef
                   ? "未找到对应智能体或工作流"
@@ -416,7 +563,11 @@ function WorkflowFields({
                   key={`${subIndex}-${subAgentName}`}
                   className={cx(
                     "flex items-center gap-2 rounded-[8px] border bg-[var(--card-bg-soft)] px-2.5 py-1.5",
-                    issue ? "border-[color-mix(in_srgb,var(--danger)_45%,transparent)]" : "border-line",
+                    issue
+                      ? "border-[color-mix(in_srgb,var(--danger)_45%,transparent)]"
+                      : flowDisconnected
+                        ? "border-[rgba(245,158,11,0.55)]"
+                        : "border-line",
                   )}
                 >
                   <span className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full border border-line px-1 font-mono text-[9.5px] text-faint">
@@ -441,6 +592,14 @@ function WorkflowFields({
                     {subAgentName || "（空名称）"}
                   </span>
                   {issue && <span className="shrink-0 text-[10px] text-[var(--danger)]">{issue}</span>}
+                  {!issue && flowDisconnected && (
+                    <span
+                      className="shrink-0 rounded-full border border-[rgba(245,158,11,0.5)] bg-[rgba(245,158,11,0.12)] px-1.5 py-0.5 text-[9.5px] font-medium text-[#fbbf24]"
+                      title="该节点尚未连入工作流，请到拓扑画布连线；未连线时无法保存"
+                    >
+                      未连线
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={readOnly || subIndex === 0}
@@ -550,10 +709,25 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
   const [maxStage, setMaxStage] = useState<"closed" | "open" | "closing">("closed");
   const maximized = maxStage === "open";
   const [zoom, setZoom] = useState(1);
+  /** 拓扑画布图节点的手动拖拽偏移（节点 id → dx/dy）；仅保存在当前页面会话内，切换智能体或重置布局时清空 */
+  const [layoutOffsets, setLayoutOffsets] = useState<GraphOffsets>({});
+  /** 已折叠的工作流节点 id（按节点路径 id）；内联与全屏画布共享，折叠只影响展示，不写入配置 */
+  const [collapsedWorkflowIds, setCollapsedWorkflowIds] = useState<Set<string>>(() => new Set());
+  const toggleWorkflowCollapsed = (workflowId: string, collapsed: boolean) => {
+    setCollapsedWorkflowIds((previous) => {
+      const next = new Set(previous);
+      if (collapsed) next.add(workflowId);
+      else next.delete(workflowId);
+      return next;
+    });
+  };
+  /** 拖入工作流触发结构调整后重新适应画布，确保新归属的节点完整可见 */
+  const [attachFitVersion, setAttachFitVersion] = useState(0);
+  /** 内联与全屏门户各自持有画布句柄：全屏收回动画期间两个画布会短暂并存，避免共享同一个 ref 被卸载置空 */
+  const inlineGraphRef = useRef<AgentTopologyGraphHandle | null>(null);
+  const fullscreenGraphRef = useRef<AgentTopologyGraphHandle | null>(null);
+  const hasLayoutOffsets = Object.keys(layoutOffsets).length > 0;
 
-  /** 画布当前实际绘制的比例：缩放动画过程中是中间值，停稳后等于 zoom */
-  const zoomValueRef = useRef(1);
-  const zoomRafRef = useRef<number | null>(null);
   /** 内联画布卡片、全屏层节点，以及放大前的卡片矩形（全屏层从这里展开 / 收回） */
   const inlineCanvasCardRef = useRef<HTMLDivElement | null>(null);
   const maxPortalRef = useRef<HTMLDivElement | null>(null);
@@ -598,55 +772,11 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
     }
   }, [maxStage]);
 
-  // 点击 − / + / 100% 后，用 rAF 把画布的 zoom 从当前显示值缓动到目标比例（不依赖 CSS transition: zoom）。
-  // 结尾带约 7% 的 easeOutBack 过冲再回落，距离越远时长越长；连续点击会从当前中间值接着走，不跳回起点。
-  // 内联画布与全屏门户切换 / 收回期间会并存，所以节点按类名现取，不复用旧引用。
+  // 子智能体拖入工作流后自动适应画布，避免追加到工作流末尾的新节点落在当前视口外
   useLayoutEffect(() => {
-    let node = document.querySelector<HTMLDivElement>(".agent-canvas-zoom");
-    if (!node) return;
-    if (zoomRafRef.current !== null) {
-      cancelAnimationFrame(zoomRafRef.current);
-      zoomRafRef.current = null;
-    }
-    const from = zoomValueRef.current;
-    const to = zoom;
-    if (prefersReducedMotion() || Math.abs(to - from) < 0.0005) {
-      zoomValueRef.current = to;
-      node.style.zoom = String(to);
-      return;
-    }
-    const duration = Math.min(460, Math.max(200, Math.abs(to - from) * 3000));
-    const start = performance.now();
-    const back = 1.35;
-    const backPlus = back + 1;
-    node.style.zoom = String(from);
-    const tick = (now: number) => {
-      if (!node || !node.isConnected) node = document.querySelector<HTMLDivElement>(".agent-canvas-zoom");
-      if (!node) {
-        zoomRafRef.current = null;
-        return;
-      }
-      const progress = Math.min(1, (now - start) / duration);
-      const eased = 1 + backPlus * Math.pow(progress - 1, 3) + back * Math.pow(progress - 1, 2);
-      const current = progress < 1 ? from + (to - from) * eased : to;
-      zoomValueRef.current = current;
-      node.style.zoom = current.toFixed(4);
-      if (progress < 1) {
-        zoomRafRef.current = requestAnimationFrame(tick);
-      } else {
-        zoomRafRef.current = null;
-        zoomValueRef.current = to;
-        node.style.zoom = String(to);
-      }
-    };
-    zoomRafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (zoomRafRef.current !== null) {
-        cancelAnimationFrame(zoomRafRef.current);
-        zoomRafRef.current = null;
-      }
-    };
-  }, [zoom, viewMode, maxStage]);
+    if (attachFitVersion === 0) return;
+    (fullscreenGraphRef.current ?? inlineGraphRef.current)?.fitView();
+  }, [attachFitVersion]);
 
   /** 放大占满程序窗口：记下内联画布卡片的矩形，全屏层从该位置展开 */
   function openMaximized() {
@@ -744,6 +874,31 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
     });
   }
 
+  /** 清理某个节点名称对应的全部手动拖拽偏移（含未接入态与工作流内部子路径） */
+  function clearNodeLayoutOffsets(nodeKey: string) {
+    if (!nodeKey) return;
+    const encodedName = encodeURIComponent(nodeKey);
+    setLayoutOffsets((previous) => {
+      let changed = false;
+      const next: GraphOffsets = {};
+      for (const [key, value] of Object.entries(previous)) {
+        const matchesNodeOccurrence = key
+          .split("/")
+          .some((segment) => segment === `ref:${encodedName}` || segment.startsWith(`ref:${encodedName}#`));
+        const isNodeOffset =
+          key === `unused-agent:${nodeKey}` ||
+          key === `unused-wf:${nodeKey}` ||
+          matchesNodeOccurrence;
+        if (isNodeOffset) {
+          changed = true;
+          continue;
+        }
+        next[key] = value;
+      }
+      return changed ? next : previous;
+    });
+  }
+
   // ==================== 子智能体 agents ====================
 
   function addAgent() {
@@ -776,11 +931,11 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
       const oldName = oldRawName;
       if (oldName === nextName) return current;
       list[index] = { ...list[index], name: nextName };
-      // 同步工作流与 Runner 中对旧名称的引用，避免改名后引用失效
-      const nextWorkflows = (current.agentWorkflows ?? []).map((workflow) => ({
-        ...workflow,
-        subAgents: (workflow.subAgents ?? []).map((name) => (name === oldName ? nextName : name)),
-      }));
+      // 同步工作流与 Runner 中对旧名称的引用（含显式连线）避免改名后引用失效
+      const nextWorkflows = (current.agentWorkflows ?? []).map((workflow) => {
+        const nextSubAgents = (workflow.subAgents ?? []).map((name) => (name === oldName ? nextName : name));
+        return renameConnectionReferences({ ...workflow, subAgents: nextSubAgents }, oldName, nextName);
+      });
       const nextRunner =
         oldName && current.runner?.agentName === oldName
           ? { ...current.runner, agentName: nextName }
@@ -793,22 +948,26 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
   }
 
   function removeAgent(index: number) {
-    const removedName = trimOrEmpty(agents[index]?.name);
+    if (readOnly) return;
+    const target = agents[index];
+    if (!target || agents.length <= 1) return;
+    const removedName = trimOrEmpty(target.name);
     updateModule((current) => {
       const list = [...(current.agents ?? [])];
       if (list.length <= 1 || !list[index]) return current;
       const currentRemovedName = list[index].name ?? "";
       const nextAgents = list.filter((_, itemIndex) => itemIndex !== index);
-      const nextWorkflows = (current.agentWorkflows ?? []).map((workflow) => ({
-        ...workflow,
-        subAgents: (workflow.subAgents ?? []).filter((name) => name !== currentRemovedName),
-      }));
+      // 从工作流中移除节点时自动桥接它的上下游，避免旧工作流其它节点被意外断链
+      const nextWorkflows = (current.agentWorkflows ?? []).map((workflow) =>
+        detachChildWithHeal(workflow, currentRemovedName),
+      );
       const nextRunner =
         currentRemovedName && current.runner?.agentName === currentRemovedName
           ? { ...current.runner, agentName: "" }
           : current.runner;
       return { ...current, agents: nextAgents, agentWorkflows: nextWorkflows, runner: nextRunner };
     });
+    clearNodeLayoutOffsets(removedName);
     setSelected((prev) => (prev?.kind === "agent" && prev.name === removedName ? null : prev));
   }
 
@@ -838,8 +997,13 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
   function updateWorkflow(index: number, patch: Partial<AgentWorkflowConfig>) {
     updateModule((current) => {
       const list = [...(current.agentWorkflows ?? [])];
-      if (!list[index]) return current;
-      list[index] = { ...list[index], ...patch };
+      const currentWorkflow = list[index];
+      if (!currentWorkflow) return current;
+      const nextWorkflow =
+        patch.type !== undefined && patch.type !== currentWorkflow.type
+          ? { ...retypeWorkflow(currentWorkflow, patch.type ?? "sequential"), ...patch }
+          : { ...currentWorkflow, ...patch };
+      list[index] = nextWorkflow;
       return { ...current, agentWorkflows: list };
     });
   }
@@ -852,14 +1016,11 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
       if (oldName === nextName) return current;
       list[index] = { ...list[index], name: nextName };
       // 工作流可被其它工作流嵌套引用，也可作为 Runner 入口，改名时同步所有引用
-      const nextWorkflowList = list.map((workflow, itemIndex) =>
-        itemIndex === index
-          ? workflow
-          : {
-              ...workflow,
-              subAgents: (workflow.subAgents ?? []).map((name) => (name === oldName ? nextName : name)),
-            },
-      );
+      const nextWorkflowList = list.map((workflow, itemIndex) => {
+        if (itemIndex === index) return workflow;
+        const nextSubAgents = (workflow.subAgents ?? []).map((name) => (name === oldName ? nextName : name));
+        return renameConnectionReferences({ ...workflow, subAgents: nextSubAgents }, oldName, nextName);
+      });
       const nextRunner =
         oldName && current.runner?.agentName === oldName
           ? { ...current.runner, agentName: nextName }
@@ -874,24 +1035,25 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
   }
 
   function removeWorkflow(index: number) {
-    const removedName = trimOrEmpty(workflows[index]?.name);
+    if (readOnly) return;
+    const target = workflows[index];
+    if (!target) return;
+    const removedName = trimOrEmpty(target.name);
     updateModule((current) => {
       const list = [...(current.agentWorkflows ?? [])];
       const removed = list[index];
       if (!removed) return current;
       const currentRemovedName = removed.name ?? "";
       const remaining = list.filter((_, itemIndex) => itemIndex !== index);
-      // 同时把后续工作流里对被删工作流的嵌套引用清理掉，避免遗留失效节点
-      const cleaned = remaining.map((workflow) => ({
-        ...workflow,
-        subAgents: (workflow.subAgents ?? []).filter((name) => name !== currentRemovedName),
-      }));
+      // 同时把后续工作流里对被删工作流的嵌套引用清理掉，并桥接断开的上下游连线
+      const cleaned = remaining.map((workflow) => detachChildWithHeal(workflow, currentRemovedName));
       const nextRunner =
         currentRemovedName && current.runner?.agentName === currentRemovedName
           ? { ...current.runner, agentName: "" }
           : current.runner;
       return { ...current, agentWorkflows: cleaned, runner: nextRunner };
     });
+    clearNodeLayoutOffsets(removedName);
     setSelected((prev) => (prev?.kind === "workflow" && prev.name === removedName ? null : prev));
   }
 
@@ -910,13 +1072,15 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
       const list = [...(current.agentWorkflows ?? [])];
       const workflow = list[index];
       if (!workflow) return current;
-      const selectedList = [...(workflow.subAgents ?? [])];
-      const nextSelected = checked
-        ? selectedList.includes(refName)
-          ? selectedList
-          : [...selectedList, refName]
-        : selectedList.filter((name) => name !== refName);
-      list[index] = { ...workflow, subAgents: nextSelected };
+      const hasChild = (workflow.subAgents ?? []).some((name) => trimOrEmpty(name) === trimOrEmpty(refName));
+      if (checked) {
+        if (hasChild) return current;
+        // 新加入子节点不自动连线，由用户在拓扑画布自行连线
+        list[index] = attachChildWithoutConnection(workflow, refName);
+      } else {
+        if (!hasChild) return current;
+        list[index] = detachChildWithHeal(workflow, refName);
+      }
       return { ...current, agentWorkflows: list };
     });
   }
@@ -930,9 +1094,100 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
       const target = subIndex + delta;
       if (target < 0 || target >= selectedList.length) return current;
       [selectedList[subIndex], selectedList[target]] = [selectedList[target], selectedList[subIndex]];
-      list[workflowIndex] = { ...workflow, subAgents: selectedList };
+      list[workflowIndex] = reorderWorkflowChildren(workflow, selectedList);
       return { ...current, agentWorkflows: list };
     });
+  }
+
+  /**
+   * 将子智能体 / 子工作流拖入工作流：
+   * - 从其它工作流移出（原工作流自动桥接断开处）
+   * - 目标工作流只追加成员，不自动连线；未连接时由保存校验拦截
+   */
+  function attachNodeToWorkflow(
+    kind: "agent" | "workflow",
+    nodeName: string,
+    workflowName: string,
+  ) {
+    if (readOnly) return;
+    const nodeKey = nodeName.trim();
+    const workflowKey = workflowName.trim();
+    if (!nodeKey || !workflowKey) return;
+    // 工作流不能归属于自己或自己的后代工作流，否则会形成循环引用
+    if (kind === "workflow" && collectWorkflowClosure(workflows, nodeKey).has(workflowKey)) return;
+    updateModule((current) => {
+      const workflowList = [...(current.agentWorkflows ?? [])];
+      const targetIndex = workflowList.findIndex((item) => trimOrEmpty(item.name) === workflowKey);
+      if (targetIndex < 0) return current;
+      if (kind === "workflow" && collectWorkflowClosure(workflowList, nodeKey).has(workflowKey)) {
+        return current;
+      }
+      let didChange = false;
+      workflowList.forEach((workflow, index) => {
+        if (index === targetIndex) return;
+        const subAgents = workflow.subAgents ?? [];
+        if (!subAgents.some((name) => trimOrEmpty(name) === nodeKey)) return;
+        workflowList[index] = detachChildWithHeal(workflow, nodeKey);
+        didChange = true;
+      });
+      const target = workflowList[targetIndex];
+      const existedInTarget = (target.subAgents ?? []).some((name) => trimOrEmpty(name) === nodeKey);
+      if (!existedInTarget) {
+        // 拖入后不自动连线：先放入容器，由用户手动拖线接入
+        workflowList[targetIndex] = attachChildWithoutConnection(target, nodeKey);
+        didChange = true;
+      }
+      if (!didChange) return current;
+      // 工作流只能引用定义在它前面的工作流：必要时自动把子工作流及其依赖调到目标工作流之前
+      const nextWorkflows =
+        kind === "workflow"
+          ? ensureWorkflowBeforeTarget(workflowList, nodeKey, workflowKey)
+          : workflowList;
+      return { ...current, agentWorkflows: nextWorkflows };
+    });
+    // 成员关系变化后节点会按新路径重新排布，清理该节点（及其内部子节点）旧位置/未接入态的手动偏移
+    clearNodeLayoutOffsets(nodeKey);
+    setAttachFitVersion((version) => version + 1);
+  }
+
+  /** 应用一次连线增删：先在当前 props 上算出提示文案，再在最新配置上重放同一变更 */
+  function applyWorkflowConnectionMutation(
+    workflowName: string,
+    mutator: (workflow: AgentWorkflowConfig) => ConnectionMutationResult,
+  ): string {
+    if (readOnly) return "";
+    const workflowKey = workflowName.trim();
+    const sourceIndex = workflows.findIndex((workflow) => trimOrEmpty(workflow.name) === workflowKey);
+    if (sourceIndex < 0) return "未找到目标工作流";
+    const preview = mutator(workflows[sourceIndex]);
+    if (!preview.ok) return preview.notice;
+    if (preview.changed) {
+      updateModule((current) => {
+        const list = [...(current.agentWorkflows ?? [])];
+        const index = list.findIndex((workflow) => trimOrEmpty(workflow.name) === workflowKey);
+        if (index >= 0) {
+          const result = mutator(list[index]);
+          if (result.ok) list[index] = result.workflow;
+        }
+        return { ...current, agentWorkflows: list };
+      });
+      setAttachFitVersion((version) => version + 1);
+    }
+    return preview.notice;
+  }
+
+  /** 在同一工作流内连接两个节点，或从工作流入口连接子节点 */
+  function connectWorkflowNodes(workflowName: string, fromName: string | null, toName: string): string {
+    return applyWorkflowConnectionMutation(workflowName, (workflow) =>
+      connectWorkflowConnection(workflow, fromName, toName),
+    );
+  }
+
+  /** 断开工作流内的一条连线 */
+  function disconnectWorkflowNodes(workflowName: string, fromName: string | null, toName: string): string {
+    return applyWorkflowConnectionMutation(workflowName, (workflow) =>
+      disconnectWorkflowConnection(workflow, fromName, toName),
+    );
   }
 
   // ==================== 运行器 runner ====================
@@ -1076,6 +1331,32 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
     selected?.kind === "workflow"
       ? workflows.findIndex((workflow) => trimOrEmpty(workflow.name) === selected.name)
       : -1;
+  const connectionIssues = collectAgentConnectionIssues(config);
+
+  // 选中拓扑节点后支持 Delete 快速删除：复用属性检查器的删除逻辑（同步清理引用、runner 与选中态）
+  useEffect(() => {
+    if (readOnly || viewMode !== "graph" || !selected) return;
+    const handleDeleteKey = (event: KeyboardEvent) => {
+      if (event.key !== "Delete") return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.defaultPrevented) return;
+      if (isEditableEventTarget(event.target)) return;
+      if (selected.kind === "agent") {
+        // 至少保留一个子智能体，与检查器删除按钮的禁用规则一致
+        if (selectedAgentIndex < 0 || agents.length <= 1) return;
+        event.preventDefault();
+        removeAgent(selectedAgentIndex);
+        return;
+      }
+      if (selected.kind === "workflow") {
+        if (selectedWorkflowIndex < 0) return;
+        event.preventDefault();
+        removeWorkflow(selectedWorkflowIndex);
+      }
+    };
+    window.addEventListener("keydown", handleDeleteKey);
+    return () => window.removeEventListener("keydown", handleDeleteKey);
+  }, [readOnly, viewMode, selected, selectedAgentIndex, selectedWorkflowIndex, agents.length, workflows.length]);
 
   function renderRunnerSection() {
     return (
@@ -1856,7 +2137,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
                 size="xs"
                 variant="danger"
                 disabled={readOnly || agents.length <= 1}
-                title={agents.length <= 1 ? "至少保留一个子智能体" : "删除该子智能体并清理引用"}
+                title={agents.length <= 1 ? "至少保留一个子智能体" : "删除该子智能体并清理引用（快捷键 Delete）"}
                 onClick={() => removeAgent(selectedAgentIndex)}
               >
                 <Icon name="trash" size={12} />
@@ -1904,7 +2185,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
                 size="xs"
                 variant="danger"
                 disabled={readOnly}
-                title="删除该工作流并清理后续嵌套引用"
+                title="删除该工作流并清理后续嵌套引用（快捷键 Delete）"
                 onClick={() => removeWorkflow(selectedWorkflowIndex)}
               >
                 <Icon name="trash" size={12} />
@@ -1921,7 +2202,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
         <div className="border-b border-line px-3.5 py-3">
           <h3 className="text-[12px] font-semibold text-ink">属性检查器</h3>
           <p className="mt-0.5 text-[10.5px] leading-relaxed text-faint">
-            点击左侧拓扑图中的节点，可在这里直接编辑属性；画布空白处点击取消选中。
+            点击左侧拓扑图中的节点，可在这里直接编辑属性；画布空白处点击取消选中，选中节点后按 Delete 可快速删除。拖节点右侧「+」或工作流「入口」到同一工作流内节点即可连线；悬停连线点 × 或选中连线按 Delete 可断开。存在未连线节点时无法保存。
           </p>
         </div>
         <div className={bodyClass}>
@@ -1957,9 +2238,11 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
           <div>
             <span className={LABEL_CLASS}>提示</span>
             <ul className="flex list-disc flex-col gap-1 pl-4 text-[10.5px] leading-relaxed text-faint">
-              <li>工作流类型和子节点顺序决定执行方式：串行按顺序、并行同时执行、循环重复执行。</li>
-              <li>工作流 subAgents 可以引用子智能体，也可以引用排在前面的工作流，实现嵌套编排。</li>
-              <li>被引用的工作流必须在列表里先于当前工作流定义，否则装配时会找不到。</li>
+              <li>拖卡片进工作流只调整归属，不会自动连线；节点右侧「+」或工作流「入口」拖线到目标节点即可连接。</li>
+              <li>悬停连线点「×」或点击选中连线后按 Delete 可断开；有子节点未连线时不允许保存。</li>
+              <li>工作流右上角可「折叠 / 展开」内部节点，仅影响画布展示，不改变配置、连线与执行逻辑，也不会随配置保存。</li>
+              <li>工作流类型和已连接顺序决定执行方式：串行按连线顺序、并行同时执行、循环重复执行。</li>
+              <li>工作流 subAgents 可以引用子智能体，也可以引用排在前面的工作流；被引用的工作流必须先定义。</li>
             </ul>
           </div>
 
@@ -2004,6 +2287,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
   }
 
   function renderCanvasCard(fullscreen: boolean) {
+    const graphHandleRef = fullscreen ? fullscreenGraphRef : inlineGraphRef;
     return (
       <div
         ref={fullscreen ? undefined : inlineCanvasCardRef}
@@ -2016,7 +2300,7 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
           <div>
             <span className="text-[11.5px] font-semibold text-ink">拓扑画布</span>
             <span className="ml-2 text-[10px] text-faint">
-              支持嵌套：工作流节点内部可继续包含工作流 / 子智能体；点击节点编辑属性
+              拖动卡片移动/归属 · 拖节点「+」/工作流「入口」/已有连线连接节点 · 悬停连线「×」或选中按 Delete 断开 · 工作流右上角可折叠/展开 · 空白平移 · Ctrl+滚轮缩放 · 点击编辑 · Delete 删除
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -2041,9 +2325,33 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
               size="xs"
               variant="ghost"
               square
+              title="适应画布：完整显示全部节点并居中"
+              onClick={() => graphHandleRef.current?.fitView()}
+            >
+              <Icon name="fit" size={12} />
+            </GlassButton>
+            <GlassButton
+              size="xs"
+              variant="ghost"
+              square
+              title={
+                hasLayoutOffsets
+                  ? "重置节点布局：清除手动拖拽位置并按自动布局居中"
+                  : "当前已是自动布局"
+              }
+              disabled={!hasLayoutOffsets}
+              onClick={() => graphHandleRef.current?.resetLayout()}
+            >
+              <Icon name="refresh" size={12} />
+            </GlassButton>
+            <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+            <GlassButton
+              size="xs"
+              variant="ghost"
+              square
               title="缩小画布"
-              disabled={zoom <= 0.5}
-              onClick={() => setZoom((value) => Math.max(0.5, Math.round((value - 0.1) * 10) / 10))}
+              disabled={zoom <= TOPOLOGY_MIN_ZOOM + 0.001}
+              onClick={() => setZoom((value) => clampTopologyZoom(value - 0.1))}
             >
               <Icon name="minus" size={12} />
             </GlassButton>
@@ -2063,8 +2371,8 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
               variant="ghost"
               square
               title="放大画布"
-              disabled={zoom >= 1.5}
-              onClick={() => setZoom((value) => Math.min(1.5, Math.round((value + 0.1) * 10) / 10))}
+              disabled={zoom >= TOPOLOGY_MAX_ZOOM - 0.001}
+              onClick={() => setZoom((value) => clampTopologyZoom(value + 0.1))}
             >
               <Icon name="plus" size={12} />
             </GlassButton>
@@ -2084,34 +2392,28 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
             )}
           </div>
         </div>
-        <div
-          className={cx(
-            "overflow-auto",
-            // 非全屏画布高度随窗口分档：普通窗口 380~640px；宽屏（2xl 最大化）改为 flex-1 撑满主区剩余高度（保底 380px），
-            // 与全屏放大体验一致，不再是固定 380px 矮画布 + 下方大片空白
-            fullscreen
-              ? "min-h-0 flex-1"
-              : "min-h-[380px] max-h-[640px] 2xl:min-h-[380px] 2xl:max-h-none 2xl:flex-1",
-          )}
-          style={{
-            backgroundImage:
-              "radial-gradient(circle, color-mix(in srgb, var(--text) 13%, transparent) 1px, transparent 1px)",
-            backgroundSize: "18px 18px",
-          }}
-        >
-          <div className="agent-canvas-zoom">
-            <AgentTopologyGraph
-              agents={agents}
-              workflows={workflows}
-              entryName={entryName}
-              selected={selected}
-              onSelect={handleGraphSelect}
-            />
-          </div>
-        </div>
+        <AgentTopologyGraph
+          ref={graphHandleRef}
+          agents={agents}
+          workflows={workflows}
+          entryName={entryName}
+          selected={selected}
+          onSelect={handleGraphSelect}
+          zoom={zoom}
+          onZoomChange={setZoom}
+          offsets={layoutOffsets}
+          onOffsetsChange={setLayoutOffsets}
+          readOnly={readOnly}
+          onAttachNodeToWorkflow={attachNodeToWorkflow}
+          onConnectNodes={connectWorkflowNodes}
+          onDisconnectConnection={disconnectWorkflowNodes}
+          collapsedWorkflowIds={collapsedWorkflowIds}
+          onToggleWorkflowCollapsed={toggleWorkflowCollapsed}
+          fullscreen={fullscreen}
+        />
         <div className="flex flex-wrap items-center gap-3 border-t border-line px-3.5 py-2 text-[10px] text-faint">
           <span className="flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-4 rounded-[3px] border border-[color-mix(in_srgb,var(--accent)_60%,transparent)] bg-[var(--accent-soft)]" />
+            <span className="inline-block h-2.5 w-4 rounded-[3px] border border-[rgba(139,92,246,0.6)] bg-[rgba(139,92,246,0.16)]" />
             串行 sequential
           </span>
           <span className="flex items-center gap-1.5">
@@ -2126,7 +2428,8 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
             <span className="inline-block h-2.5 w-4 rounded-[3px] border border-line bg-[var(--card-bg)]" />
             子智能体
           </span>
-          <span>→ 表示执行顺序 / 数据流依赖</span>
+          <span>→ 表示已确认的执行连线</span>
+          <span className="ml-auto hidden sm:inline">拖卡片改归属（不自动连线）· 拖「+」/「入口」/已有连线完成连接 · 悬停连线「×」或选中按 Delete 断开 · 空白平移 · Ctrl/⌘ + 滚轮缩放</span>
         </div>
       </div>
     );
@@ -2220,6 +2523,26 @@ export function AgentAdvancedEditor({ config, readOnly, pluginNames, onChange }:
           </div>
         )}
       </div>
+
+      {!readOnly && connectionIssues.length > 0 && (
+        <div
+          data-connection-warning="true"
+          className="flex shrink-0 flex-col gap-1.5 rounded-[14px] border border-[rgba(245,158,11,0.55)] bg-[rgba(245,158,11,0.1)] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#fbbf24]"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <Icon name="alert" size={13} />
+            存在未连线节点，暂不能保存
+          </div>
+          <ul className="flex list-disc flex-col gap-0.5 pl-5">
+            {connectionIssues.map((issue) => (
+              <li key={`${issue.workflowIndex}-${issue.workflowName}`}>{issue.message}</li>
+            ))}
+          </ul>
+          <div className="text-[10.5px] text-[#fcd34d]/85">
+            在拓扑画布中从节点右侧「+」或工作流「入口」拖线到目标节点完成连接；悬停连线「×」或选中按 Delete 可断开。
+          </div>
+        </div>
+      )}
 
       {/* 视图内容：key 跟随当前视图重新挂载，按切换方向播放左右滑入；
           wrapper 保持 flex-col + gap，沿用原先各区块之间的 14px 间距 */}

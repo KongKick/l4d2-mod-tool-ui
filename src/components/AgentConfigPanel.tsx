@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   applyAgentConfig,
+  deleteAgentConfig,
   exportAgentConfigFile,
   exportAgentConfigText,
   getAgentConfig,
@@ -41,6 +42,10 @@ import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
 import { prefersReducedMotion } from "../lib/motion";
+import {
+  collectAgentConnectionIssues,
+  formatAgentConnectionIssues,
+} from "../lib/agentWorkflowConnections";
 
 interface Props {
   onBack: () => void;
@@ -433,6 +438,14 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   const [exportMenu, setExportMenu] = useState<{ x: number; y: number } | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMenu, setImportMenu] = useState<{ x: number; y: number } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  /** 删除自定义智能体的二次确认：记录目标与打开时的未保存状态，确认后执行删除 */
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    agentId: string;
+    agentName: string;
+    revision: number | null;
+    dirty: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** 放弃未保存修改的确认弹窗：记录待执行动作，用户确认后才真正丢弃修改并继续 */
   const [discardConfirm, setDiscardConfirm] = useState<{
@@ -563,11 +576,13 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   }
 
   function selectAgent(agentId: string) {
+    if (deleting) return;
     if (!isNew && agentId === selectedId) return;
     runAfterDiscardConfirm(() => void loadDetail(agentId));
   }
 
   function startNew() {
+    if (deleting) return;
     runAfterDiscardConfirm(() => {
       setSelectedId("");
       setIsNew(true);
@@ -584,6 +599,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   }
 
   function handleBack() {
+    if (deleting) return;
     runAfterDiscardConfirm(onBack);
   }
 
@@ -746,6 +762,14 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       },
     };
 
+    const connectionIssues = collectAgentConnectionIssues(mergedConfig);
+    if (connectionIssues.length > 0) {
+      const message = formatAgentConnectionIssues(connectionIssues);
+      setError(message);
+      onNotify("无法保存：" + message);
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
@@ -835,6 +859,80 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       onNotify("切换启用状态失败：" + message);
     } finally {
       if (mountedRef.current) setToggling(false);
+    }
+  }
+
+  /** 打开删除确认：仅已保存的自定义智能体可删除（YAML 配置由文件维护，不提供删除） */
+  function openDeleteConfirm() {
+    if (isNew || !detail || readOnly || !selectedId || deleting || saving || applying || toggling || loadingDetail || exporting || importing) {
+      return;
+    }
+    setExportMenu(null);
+    setImportMenu(null);
+    setDeleteConfirm({
+      agentId: selectedId,
+      agentName: (detail.agentName ?? "").trim() || (detail.config?.agent?.agentName ?? "").trim() || selectedId,
+      revision: detail.revision ?? null,
+      dirty,
+    });
+  }
+
+  /** 确认删除：后端逻辑删除并释放运行实例；成功后刷新列表并自动选中相邻配置，列表为空则回到空状态 */
+  async function handleDeleteConfirm() {
+    const target = deleteConfirm;
+    if (!target || deleting) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteAgentConfig(target.agentId, target.revision);
+      if (!mountedRef.current) return;
+      let list: AgentConfigSummary[];
+      try {
+        list = await listAgentConfigs();
+      } catch {
+        list = summaries.filter((item) => item.agentId !== target.agentId);
+      }
+      if (!mountedRef.current) return;
+      const previousIndex = summaries.findIndex((item) => item.agentId === target.agentId);
+      setSummaries(list);
+      setDeleteConfirm(null);
+      onChanged(target.agentId, null);
+      onNotify(`已删除自定义智能体「${target.agentName}」并释放运行实例`);
+      if (list.length === 0) {
+        setSelectedId("");
+        setIsNew(false);
+        setNewAgentId("");
+        setDetail(null);
+        setConfig(null);
+        setApiKey("");
+        setClearApiKey(false);
+        setShowKey(false);
+        setTab("basic");
+        setDirty(false);
+        setError(null);
+        return;
+      }
+      const nextConfig = list[Math.min(Math.max(previousIndex, 0), list.length - 1)];
+      // 先清掉已删除智能体的旧表单，避免下一个详情读取失败时仍停留在已删除配置上
+      setSelectedId("");
+      setNewAgentId("");
+      setDetail(null);
+      setConfig(null);
+      setApiKey("");
+      setClearApiKey(false);
+      setShowKey(false);
+      setTab("basic");
+      setDirty(false);
+      await loadDetail(nextConfig.agentId);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      const message = errorText(e);
+      setError(message);
+      setDeleteConfirm(null);
+      await refreshSummaries();
+      onNotify("删除失败：" + message);
+    } finally {
+      if (mountedRef.current) setDeleting(false);
     }
   }
 
@@ -1135,6 +1233,9 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       subAgents: (workflow.subAgents ?? [])
         .map((name) => (name ?? "").trim())
         .filter(Boolean),
+      ...(workflow.connections !== undefined && workflow.connections !== null
+        ? { connections: workflow.connections }
+        : {}),
     }));
     const entryName = (result.entry ?? "").trim();
     const nextRunner = result.runner ?? (entryName
@@ -1165,6 +1266,11 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     const tools = config?.module?.chatModel?.toolMcpList ?? [];
     return new Set(tools.filter((tool) => isLocalTool(tool)).map(localToolName));
   }, [config]);
+
+  const connectionIssues = useMemo(
+    () => (readOnly ? [] : collectAgentConnectionIssues(config)),
+    [config, readOnly],
+  );
 
   const localToolCandidates = useMemo(() => {
     const map = new Map<string, McpServiceOption>();
@@ -1318,7 +1424,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
               size="sm"
               variant="ghost"
               onClick={(event) => openExportMenu(event.currentTarget)}
-              disabled={saving || applying || toggling || loadingDetail || exporting || importing || !selectedId}
+              disabled={saving || applying || toggling || loadingDetail || exporting || importing || deleting || !selectedId}
               title={
                 dirty
                   ? "当前有未保存修改，请先保存后再导出"
@@ -1334,7 +1440,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
             size="sm"
             variant="ghost"
             onClick={(event) => openImportMenu(event.currentTarget)}
-            disabled={saving || applying || toggling || loadingDetail || loadingList || importing || exporting}
+            disabled={saving || applying || toggling || loadingDetail || loadingList || importing || exporting || deleting}
             title={
               readOnly
                 ? "导入配置：完整 JSON / YAML 将作为新配置草稿载入；draw 拓扑需先新建配置或切换到自定义智能体"
@@ -1350,21 +1456,35 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
               size="sm"
               variant="ghost"
               onClick={() => void handleApply()}
-              disabled={saving || applying || loadingDetail || !selectedId}
+              disabled={saving || applying || loadingDetail || deleting || !selectedId}
               title="不修改配置，重新装配已保存的配置"
             >
               {applying ? "应用中…" : "重新应用"}
+            </GlassButton>
+          )}
+          {!isNew && detail && !readOnly && (
+            <GlassButton
+              size="sm"
+              variant="danger"
+              onClick={openDeleteConfirm}
+              disabled={deleting || saving || applying || toggling || loadingDetail || exporting || importing || !selectedId}
+              title="删除该自定义智能体配置并立即释放运行实例"
+            >
+              <Icon name="trash" size={13} />
+              {deleting ? "删除中…" : "删除"}
             </GlassButton>
           )}
           <GlassButton
             size="sm"
             variant="primary"
             onClick={() => void handleSave()}
-            disabled={saving || applying || toggling || loadingDetail || !config || (readOnly && !dirty)}
+            disabled={saving || applying || toggling || loadingDetail || deleting || !config || (readOnly && !dirty)}
             title={
               readOnly
                 ? "保存展示名称、模型接入、MCP 与技能；YAML 中的提示词、appName、工作流 / Runner 等基础结构保持只读"
-                : "校验并装配新配置，成功后立即替换运行中的智能体"
+                : connectionIssues.length > 0
+                  ? `存在未连线节点，暂不能保存：${connectionIssues[0]?.message ?? ""}`
+                  : "校验并装配新配置，成功后立即替换运行中的智能体"
             }
           >
             {saving ? "保存中…" : readOnly ? "保存自定义项" : "保存并应用"}
@@ -1375,7 +1495,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-[216px] shrink-0 flex-col border-r border-line bg-[var(--card-bg-soft)] 2xl:w-[248px]">
           <div className="shrink-0 px-2.5 py-2.5">
-            <GlassButton size="xs" variant="glass" className="w-full" onClick={startNew} title="新增一套智能体配置">
+            <GlassButton size="xs" variant="glass" className="w-full" onClick={startNew} disabled={deleting} title="新增一套智能体配置">
               <Icon name="plus" size={12} />
               新建配置
             </GlassButton>
@@ -1894,6 +2014,28 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
           entries={IMPORT_MENU_ENTRIES}
           onSelect={(id) => void handleImportSelect(id)}
           onClose={() => setImportMenu(null)}
+        />
+      )}
+
+      {/* 删除自定义智能体确认：说明删除范围、运行实例释放与不可撤销，避免误删 */}
+      {deleteConfirm && (
+        <ConfirmDialog
+          title="删除自定义智能体？"
+          message={`确定要删除自定义智能体「${deleteConfirm.agentName}」（${deleteConfirm.agentId}）吗？`}
+          details={[
+            "删除后该配置将从列表移除，数据库记录逻辑删除，并立即释放其运行实例（对话页会自动切换到其他可用智能体）。",
+            ...(deleteConfirm.dirty ? ["当前有未保存修改，删除后这些修改也会一并丢弃。"] : []),
+            "此操作不可在界面撤销；如需保留，请先取消并导出配置备份。",
+          ]}
+          confirmText="删除智能体"
+          cancelText="取消"
+          tone="danger"
+          icon="trash"
+          busy={deleting}
+          onCancel={() => {
+            if (!deleting) setDeleteConfirm(null);
+          }}
+          onConfirm={() => void handleDeleteConfirm()}
         />
       )}
 

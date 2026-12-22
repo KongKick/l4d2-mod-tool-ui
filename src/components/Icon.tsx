@@ -28,6 +28,7 @@ export type IconName =
   | "close"
   | "maximize"
   | "restore"
+  | "fit"
   | "chevron"
   | "clock"
   | "shield"
@@ -35,6 +36,7 @@ export type IconName =
   | "info"
   | "image"
   | "external"
+  | "entry"
   | "more"
   | "hash"
   | "edit"
@@ -82,6 +84,8 @@ const PATHS: Record<IconName, string> = {
   close: "M6 6l12 12M18 6 6 18",
   maximize: "M9 4H4v5M15 4h5v5M20 15v5h-5M4 15v5h5",
   restore: "M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5",
+  // 适应画布：四角取景框 + 居中节点
+  fit: "M4 8.5V4h4.5M15.5 4H20v4.5M20 15.5V20h-4.5M8.5 20H4v-4.5M9 9h6v6H9z",
   chevron: "M9 6l6 6-6 6",
   clock: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 7.8V12l3 1.8",
   shield: "M12 3.5l7 3v5.3c0 4-3 7-7 8.7-4-1.7-7-4.7-7-8.7V6.5zM9 12l2.2 2.2L15.5 10",
@@ -89,6 +93,8 @@ const PATHS: Record<IconName, string> = {
   info: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 11v5.5M12 7.6h.01",
   image: "M4.5 5.5h15a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM4 15.5l4.2-4.2a1 1 0 0 1 1.4 0l3.1 3.1M13.5 13l2.3-2.3a1 1 0 0 1 1.4 0l3 3M9 9.6h.01",
   external: "M14 4h6v6M20 4l-9 9M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5",
+  // 工作流入口：起始竖线 + 向右箭头，表示流程从这里开始并接入后续节点
+  entry: "M5 5.5v13M10 12h9.5m0 0-3.5-3.5M19.5 12 16 15.5",
   more: "M6 12h.01M12 12h.01M18 12h.01",
   hash: "M9.5 4 7.5 20M16.5 4l-2 16M4.5 9h15M3.5 15h15",
   sort: "M4 6.5h13M4 12h9M4 17.5h5M18 9v8m0 0 2.5-2.5M18 17l-2.5-2.5",

@@ -1058,6 +1058,77 @@ input.checkbox:disabled {
   overflow-wrap: anywhere;
 }
 
+/* 拓扑画布悬浮提示：沿用 hover-card 的毛玻璃材质，排版更紧凑，适合节点操作说明 */
+.hover-card.graph-tip {
+  gap: 6px;
+  padding: 10px 11px 11px;
+}
+.hover-card.graph-tip .hover-card-head {
+  align-items: center;
+  gap: 8px;
+}
+.hover-card.graph-tip .hover-card-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.hover-card.graph-tip .hover-card-title {
+  font-size: 12px;
+  line-height: 1.35;
+}
+.hover-card.graph-tip.is-mono .hover-card-title {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: -0.01em;
+}
+.hover-card.graph-tip .hover-card-sub {
+  margin-top: 1px;
+  font-size: 10px;
+}
+.hover-card.graph-tip .hover-card-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+.hover-card.graph-tip .hover-card-rows {
+  gap: 3px 9px;
+  padding-top: 7px;
+}
+.hover-card.graph-tip .hover-card-label {
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.hover-card.graph-tip .hover-card-value {
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.hover-card.graph-tip.is-compact {
+  gap: 3px;
+  padding: 8px 10px 9px;
+}
+.hover-card.graph-tip.is-compact .hover-card-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+.hover-card.graph-tip.is-compact .hover-card-head {
+  gap: 7px;
+}
+.hover-card.graph-tip.is-compact .hover-card-title {
+  font-size: 11.5px;
+}
+.hover-card.graph-tip.is-compact .hover-card-desc {
+  -webkit-line-clamp: 3;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
 @keyframes hover-card-in {
   from {
     opacity: 0;

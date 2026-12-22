@@ -2480,6 +2480,12 @@ export interface AgentSubAgentConfig {
   outputKey?: string | null;
 }
 
+/** 工作流内部连线（from 为 null 表示工作流入口 → 子节点） */
+export interface AgentWorkflowConnection {
+  from?: string | null;
+  to?: string | null;
+}
+
 /** 工作流定义 */
 export interface AgentWorkflowConfig {
   type?: string | null;
@@ -2487,6 +2493,8 @@ export interface AgentWorkflowConfig {
   description?: string | null;
   maxIterations?: number | null;
   subAgents?: string[] | null;
+  /** 显式连线；未设置/null 表示按 subAgents 顺序隐式完整连接（旧配置兼容） */
+  connections?: AgentWorkflowConnection[] | null;
 }
 
 /** 智能体完整配置；对应后端 AiAgentConfigDTO（apiKey 对外恒为 null） */
@@ -2651,6 +2659,15 @@ export function setAgentConfigEnabled(
     `/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}/enabled`,
     payload,
   );
+}
+
+/** 删除自定义智能体配置（YAML 配置不可删除）：逻辑删除记录并立即释放运行实例；expectedRevision 非空时校验版本 */
+export function deleteAgentConfig(agentId: string, expectedRevision?: number | null): Promise<boolean> {
+  const query =
+    expectedRevision === null || expectedRevision === undefined
+      ? ""
+      : `?expectedRevision=${encodeURIComponent(String(expectedRevision))}`;
+  return apiDelete<boolean>(`/api/v1/aiAgent/configs/${encodeURIComponent(agentId)}${query}`);
 }
 
 /** 智能体配置导出格式：json=完整配置 JSON，yaml=可直接载入的配置文件，draw=高级配置拓扑画布 JSON */
