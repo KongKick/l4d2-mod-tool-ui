@@ -228,6 +228,29 @@ function downloadTextInBrowser(fileName: string, content: string, mime: string) 
 const AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** YAML 只读配置的敏感字段占位（Base URL、模型名称） */
 const MASKED_VALUE = "【已脱敏】";
+/** 隐藏提示词的脱敏占位：与后端/高级编辑器保持一致，保存时由后端回填真实提示词 */
+const MASKED_INSTRUCTION = "【提示词已脱敏】";
+
+function isMaskedInstruction(value?: string | null): boolean {
+  return (value ?? "").trim() === MASKED_INSTRUCTION;
+}
+
+/** 新建配置的初始高级配置：一个入口子智能体 + 一条顺序工作流 */
+function newAdvancedTemplate(): Pick<NonNullable<AgentConfigData["module"]>, "agents" | "agentWorkflows" | "runner"> {
+  return {
+    agents: [{ name: "mainAgent", description: "", instruction: "", outputKey: "" }],
+    agentWorkflows: [
+      {
+        type: "sequential",
+        name: "mainWorkflow",
+        description: "",
+        maxIterations: 3,
+        subAgents: ["mainAgent"],
+      },
+    ],
+    runner: { agentName: "mainAgent", pluginNameList: [] },
+  };
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -246,8 +269,8 @@ function nextAgentIdFrom(summaries: AgentConfigSummary[]): string {
   return (max + BigInt(1)).toString();
 }
 
-function cloneConfig(config: AgentConfigData): AgentConfigData {
-  return JSON.parse(JSON.stringify(config)) as AgentConfigData;
+function cloneConfig<T>(config: T): T {
+  return JSON.parse(JSON.stringify(config)) as T;
 }
 
 /** 左侧智能体列表条目的悬浮卡片内容：名称 + ID + 描述，替代原生 title 的系统黄框 */
@@ -294,19 +317,7 @@ function newAgentTemplate(): AgentConfigData {
         embeddingsPath: "v1/embeddings",
       },
       chatModel: { model: "", toolMcpList: [], skillList: [] },
-      agents: [
-        { name: "mainAgent", description: "", instruction: "", outputKey: "" },
-      ],
-      agentWorkflows: [
-        {
-          type: "sequential",
-          name: "mainWorkflow",
-          description: "",
-          maxIterations: 3,
-          subAgents: ["mainAgent"],
-        },
-      ],
-      runner: { agentName: "mainAgent", pluginNameList: [] },
+      ...newAdvancedTemplate(),
     },
   };
 }
@@ -419,6 +430,14 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   const [selectedId, setSelectedId] = useState("");
   const [isNew, setIsNew] = useState(false);
   const [newAgentId, setNewAgentId] = useState("");
+  /** 新建草稿时选择继承的已有智能体（带入提示词与高级配置） */
+  const [inheritSourceId, setInheritSourceId] = useState("");
+  const [inheritInfo, setInheritInfo] = useState<{
+    id: string;
+    name: string;
+    promptHidden: boolean;
+  } | null>(null);
+  const [inheriting, setInheriting] = useState(false);
   const [detail, setDetail] = useState<AgentConfigDetail | null>(null);
   const [config, setConfig] = useState<AgentConfigData | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -461,6 +480,15 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     above: boolean;
   } | null>(null);
   const mountedRef = useRef(true);
+  /** 继承来源异步读取的请求序号：切换配置/新草稿/导入时递增，丢弃过期响应 */
+  const inheritRequestRef = useRef(0);
+
+  function resetInheritance() {
+    inheritRequestRef.current += 1;
+    setInheritSourceId("");
+    setInheritInfo(null);
+    setInheriting(false);
+  }
   /** 左侧智能体条目的悬浮卡片（通用毛玻璃悬浮卡），替代原生 title 系统提示 */
   const summaryCard = useHoverCard();
   /** YAML 文件声明的基础配置只读（模型/提示词/工作流等），但允许自定义展示名称、启用状态、MCP 与技能 */
@@ -550,6 +578,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     setApiKey("");
     setClearApiKey(false);
     setShowKey(false);
+    resetInheritance();
     if (!preserveTab) setTab("basic");
     setError(null);
     setDirty(false);
@@ -592,6 +621,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       setApiKey("");
       setClearApiKey(false);
       setShowKey(false);
+      resetInheritance();
       setTab("basic");
       setError(null);
       setDirty(false);
@@ -619,6 +649,80 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
 
   function updateModule(updater: (prev: AgentConfigModule) => AgentConfigModule) {
     updateConfig((prev) => ({ ...prev, module: updater(prev.module ?? {}) }));
+  }
+
+  /**
+   * 新建草稿时继承已有智能体：只复制系统提示词与高级配置（子智能体、工作流、Runner），
+   * 基础信息、模型接入、MCP 与技能保持当前草稿内容。
+   * YAML 或提示词已隐藏的来源只放入脱敏占位；保存时把来源 ID 交给后端，由后端回填真实提示词。
+   */
+  async function handleInheritSourceChange(nextSourceId: string) {
+    if (!isNew || !config || inheriting || saving || applying) return;
+    if (!nextSourceId) {
+      if (!inheritSourceId && !inheritInfo) return;
+      const blank = cloneConfig(newAdvancedTemplate());
+      updateModule((module) => ({
+        ...module,
+        agents: blank.agents,
+        agentWorkflows: blank.agentWorkflows,
+        runner: blank.runner,
+      }));
+      resetInheritance();
+      setError(null);
+      onNotify("已取消继承，高级配置已恢复为空白模板");
+      return;
+    }
+    if (nextSourceId === inheritSourceId) return;
+    const requestId = ++inheritRequestRef.current;
+    setInheriting(true);
+    setError(null);
+    try {
+      const source = await getAgentConfig(nextSourceId);
+      if (!mountedRef.current || inheritRequestRef.current !== requestId) return;
+      const sourceModule = source.config?.module;
+      if (!sourceModule) {
+        setInheriting(false);
+        setError("继承失败：来源智能体缺少可继承的高级配置");
+        onNotify("继承失败：来源智能体缺少可继承的高级配置");
+        return;
+      }
+      const sourceIsYaml = source.source === "YAML";
+      // 逐个子智能体继承：来源中被隐藏的提示词只放脱敏占位并标记隐藏；用户自己新增的可见提示词保持明文
+      const nextAgents: AgentSubAgentConfig[] = cloneConfig(sourceModule.agents ?? []).map((agent) => {
+        if (sourceIsYaml || Boolean(agent.promptHidden) || isMaskedInstruction(agent.instruction)) {
+          return { ...agent, instruction: MASKED_INSTRUCTION, promptHidden: true };
+        }
+        return { ...agent, promptHidden: false };
+      });
+      const nextWorkflows: AgentWorkflowConfig[] = cloneConfig(sourceModule.agentWorkflows ?? []);
+      const nextRunner = sourceModule.runner
+        ? cloneConfig(sourceModule.runner)
+        : { agentName: nextAgents[0]?.name ?? "mainAgent", pluginNameList: [] };
+      updateModule((module) => ({
+        ...module,
+        agents: nextAgents,
+        agentWorkflows: nextWorkflows,
+        runner: nextRunner,
+      }));
+      const displayName = (source.agentName ?? "").trim() || source.agentId || nextSourceId;
+      const hiddenCount = nextAgents.filter((agent) => Boolean(agent.promptHidden)).length;
+      setInheritSourceId(nextSourceId);
+      setInheritInfo({ id: source.agentId ?? nextSourceId, name: displayName, promptHidden: hiddenCount > 0 });
+      setInheriting(false);
+      onNotify(
+        hiddenCount > 0
+          ? `已继承「${displayName}」的高级配置与 ${hiddenCount} 个隐藏提示词${
+              nextAgents.length > hiddenCount ? `、${nextAgents.length - hiddenCount} 个可见提示词` : ""
+            }（隐藏提示词不会显示在页面），请继续填写基础信息与模型接入`
+          : `已继承「${displayName}」的提示词与高级配置，请继续填写基础信息与模型接入`,
+      );
+    } catch (e) {
+      if (!mountedRef.current || inheritRequestRef.current !== requestId) return;
+      const message = errorText(e);
+      setInheriting(false);
+      setError("读取继承来源失败：" + message);
+      onNotify("继承失败：" + message);
+    }
   }
 
   function updateAiApi(patch: Partial<AgentAiApi>) {
@@ -770,6 +874,14 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       return;
     }
 
+    // 继承自 YAML/隐藏提示词来源：草稿里仅保留脱敏占位，传来源 ID 让后端回填真实提示词并记住提示词隐藏
+    const inheritFromAgentId =
+      isNew &&
+      inheritInfo?.promptHidden &&
+      (mergedConfig.module?.agents ?? []).some((agent) => isMaskedInstruction(agent.instruction))
+        ? inheritInfo.id
+        : null;
+
     setSaving(true);
     setError(null);
     try {
@@ -778,6 +890,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
         apiKey: apiKey.trim() ? apiKey.trim() : null,
         clearApiKey: clearApiKey,
         expectedRevision: isNew ? null : (detail?.revision ?? null),
+        inheritFromAgentId,
       });
       if (!mountedRef.current) return;
       setSelectedId(agentId);
@@ -1163,6 +1276,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     setApiKey(importedApiKey);
     setClearApiKey(false);
     setShowKey(false);
+    resetInheritance();
     setTab("basic");
     setError(null);
     setDirty(true);
@@ -1197,6 +1311,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     setApiKey(importedApiKey);
     setClearApiKey(false);
     setShowKey(false);
+    resetInheritance();
     setTab("basic");
     setError(null);
     setDirty(true);
@@ -1542,7 +1657,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[10px] text-faint">
                         {item.agentId} · {item.model || "未设置模型"}
-                        {item.source === "YAML" ? " · YAML" : ""}
+                        {item.source === "YAML" ? " · YAML" : item.promptHidden ? " · 提示词隐藏" : ""}
                       </div>
                     </button>
                   );
@@ -1827,15 +1942,19 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
               )}
 
               {tab === "prompt" && (
-                readOnly ? (
+                readOnly || Boolean(entryAgent?.promptHidden) || isMaskedInstruction(entryAgent?.instruction) ? (
                   // 脱敏占位卡：不再固定 640px 贴在左上角，而是铺满详情区并让图标与文案居中，窗口放宽 / 最大化时视觉依然完整
                   <div className="flex min-h-[380px] w-full flex-col items-center justify-center rounded-[12px] border border-line bg-[var(--card-bg-soft)] px-6 py-10 text-center 2xl:min-h-[440px]">
                     <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-line bg-[var(--card-bg)] text-faint">
                       <Icon name="eyeOff" size={18} />
                     </span>
                     <p className="text-[12.5px] font-medium text-ink">系统提示词已脱敏隐藏</p>
-                    <p className="mt-1.5 max-w-[420px] text-[11.5px] leading-relaxed text-faint">
-                      该智能体由 YAML 文件配置，提示词内容不返回前端、不可查看，也不可修改。
+                    <p className="mt-1.5 max-w-[460px] text-[11.5px] leading-relaxed text-faint">
+                      {readOnly
+                        ? "该智能体由 YAML 文件配置，提示词内容不返回前端、不可查看，也不可修改。"
+                        : isNew
+                          ? `提示词已从「${inheritInfo?.name ?? "来源智能体"}」继承，但 YAML / 隐藏来源的提示词不显示在页面；保存新配置时会自动写入真实提示词，无需手动输入。`
+                          : "当前入口子智能体的提示词继承自隐藏来源，内容不返回前端、不可查看；保存时会自动保留，新增子智能体可在「高级配置」中单独填写。"}
                     </p>
                   </div>
                 ) : (
@@ -1982,12 +2101,68 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
               )}
 
               {tab === "advanced" && (
-                <AgentAdvancedEditor
-                  config={config}
-                  readOnly={readOnly}
-                  pluginNames={options.pluginNames}
-                  onChange={updateConfig}
-                />
+                <>
+                  {/* 继承入口放在高级配置页：主要继承的就是子智能体、工作流、Runner 与系统提示词 */}
+                  {isNew && (
+                    <div
+                      data-inherit-panel="true"
+                      className="mb-3 flex w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[12px] border border-[color-mix(in_srgb,var(--accent)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--card-bg-soft))] px-3 py-2"
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-[color-mix(in_srgb,var(--accent)_26%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Icon name="layers" size={14} />
+                      </span>
+                      <div className="min-w-[200px] flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-ink">
+                          <span>
+                            继承已有智能体 <span className="font-normal text-faint">（可选）</span>
+                          </span>
+                          {inheritInfo && (
+                            <span className="rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-normal text-[var(--accent)]">
+                              已继承自 {inheritInfo.name}
+                              {inheritInfo.promptHidden ? " · 提示词隐藏" : ""}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] leading-relaxed text-faint">
+                          {inheritInfo
+                            ? `已带入子智能体、工作流、Runner 与系统提示词${
+                                inheritInfo.promptHidden ? "；继承的隐藏提示词不显示在页面，保存时自动带入并继续保持隐藏" : ""
+                              }；基础信息与模型接入保持当前填写。`
+                            : "带入所选智能体的子智能体、工作流、Runner 与系统提示词；基础信息、模型接入与 MCP / 技能仍使用当前草稿内容。"}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <select
+                          className="field h-[30px] w-[310px] max-w-full py-0 text-[11.5px]"
+                          value={inheritSourceId}
+                          disabled={inheriting || saving || applying}
+                          aria-label="选择继承来源智能体"
+                          title="选择已有智能体，继承它的系统提示词与高级配置"
+                          onChange={(event) => void handleInheritSourceChange(event.currentTarget.value)}
+                        >
+                          <option value="">不继承，使用空白模板</option>
+                          {summaryList.map((item) => (
+                            <option key={item.agentId} value={item.agentId}>
+                              {item.agentName || item.agentId}（{item.agentId}）
+                              {item.source === "YAML"
+                                ? " · YAML（提示词隐藏）"
+                                : item.promptHidden
+                                  ? " · 提示词隐藏"
+                                  : ""}
+                            </option>
+                          ))}
+                        </select>
+                        {inheriting && <span className="text-[11px] text-faint">读取中…</span>}
+                      </div>
+                    </div>
+                  )}
+                  <AgentAdvancedEditor
+                    config={config}
+                    readOnly={readOnly}
+                    pluginNames={options.pluginNames}
+                    onChange={updateConfig}
+                  />
+                </>
               )}
               </div>
             </div>

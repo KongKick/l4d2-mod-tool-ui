@@ -311,6 +311,79 @@
   backdrop-filter: blur(var(--blur-lg)) var(--vibrancy);
 }
 
+/* 拓扑画布子智能体卡片：工作流是大面积的浅色容器，子智能体卡片要像独立的磨砂玻璃块。
+   使用 card-bg（而不是几乎透明的 card-bg-soft）做底，叠加顶部高光与柔和的金色细边，
+   并随「毛玻璃浓度」联动；在壁纸/星点背景上仍能清晰分辨节点边界与文字。 */
+.graph-agent-card {
+  --graph-agent-tint: transparent;
+  --graph-agent-bg: color-mix(in srgb, var(--card-bg) calc(var(--glass-level) * 0.88), transparent);
+  --graph-agent-border: color-mix(in srgb, var(--accent) 28%, var(--border-strong));
+  --graph-agent-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 86%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 55%, transparent),
+    0 12px 28px -20px rgba(0, 0, 0, 0.55);
+  border-color: var(--graph-agent-border);
+  background-color: var(--graph-agent-bg);
+  background-image:
+    linear-gradient(var(--graph-agent-tint), var(--graph-agent-tint)),
+    linear-gradient(180deg, color-mix(in srgb, var(--glass-hi) 46%, transparent), transparent 48%);
+  box-shadow: var(--graph-agent-shadow);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
+  backdrop-filter: blur(14px) saturate(165%);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+/* 暗色底本身不透光：参照 hover-card 再厚一档，模糊失效的机器也能靠底色保持可读 */
+[data-mode="dark"] .graph-agent-card {
+  --graph-agent-bg: color-mix(
+    in srgb,
+    var(--card-bg) min(100%, calc(var(--glass-level) * 0.94)),
+    transparent
+  );
+  --graph-agent-border: color-mix(in srgb, var(--accent) 32%, var(--border-strong));
+  --graph-agent-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 92%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 60%, transparent),
+    0 14px 30px -20px rgba(0, 0, 0, 0.72);
+}
+
+.graph-agent-card:hover {
+  --graph-agent-border: color-mix(in srgb, var(--accent) 50%, var(--border-strong));
+  --graph-agent-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 96%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 55%, transparent),
+    0 16px 34px -22px rgba(0, 0, 0, 0.6);
+}
+
+.graph-agent-card[data-agent-state="selected"] {
+  --graph-agent-tint: color-mix(in srgb, var(--accent) 10%, transparent);
+  --graph-agent-border: color-mix(in srgb, var(--accent) 72%, var(--border-strong));
+  --graph-agent-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-hi) 92%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent),
+    0 14px 30px -20px rgba(0, 0, 0, 0.55);
+}
+
+.graph-agent-card[data-agent-state="wire"] {
+  --graph-agent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
+  --graph-agent-border: var(--accent);
+  --graph-agent-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 7px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 16px 32px -22px rgba(0, 0, 0, 0.5);
+}
+
+.graph-agent-card[data-agent-state="disconnected"] {
+  --graph-agent-tint: color-mix(in srgb, #f59e0b 9%, transparent);
+  --graph-agent-border: #f59e0b;
+  --graph-agent-shadow:
+    0 0 0 2px color-mix(in srgb, #f59e0b 24%, transparent),
+    0 12px 26px -20px rgba(0, 0, 0, 0.5);
+}
+
 /* 悬浮工具条：只用很薄的一层玻璃底，让背后行内容透出来；顶部一抹高光负责“玻璃边” */
 .glass-toolbar {
   background-color: color-mix(in srgb, var(--card-bg) 30%, transparent);

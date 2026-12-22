@@ -2476,6 +2476,9 @@ export const AgentTopologyGraph = forwardRef<AgentTopologyGraphHandle, Props>(
                   key={`agent-${node.id}`}
                   data-graph-node
                   data-unconnected-node={isDisconnected ? "true" : undefined}
+                  data-agent-state={
+                    isWireAgentTarget ? "wire" : isDisconnected ? "disconnected" : selectedNow ? "selected" : "idle"
+                  }
                   role="button"
                   tabIndex={0}
                   aria-label={`子智能体 ${node.name}`}
@@ -2486,7 +2489,7 @@ export const AgentTopologyGraph = forwardRef<AgentTopologyGraphHandle, Props>(
                   onPointerCancel={(event) => finishNodeDrag(event, resolvedNode, true)}
                   onKeyDown={(event) => handleNodeKeyDown(event, node)}
                   className={cx(
-                    "group absolute z-10 flex flex-col rounded-[11px] border px-2.5 py-2 select-none",
+                    "graph-agent-card group absolute z-10 flex flex-col rounded-[11px] border px-2.5 py-2 select-none",
                     node.unused || isDisconnected ? "border-dashed" : "border-solid",
                     wireDrag ? "cursor-crosshair" : isDragging ? "cursor-grabbing" : "cursor-grab",
                   )}
@@ -2495,31 +2498,10 @@ export const AgentTopologyGraph = forwardRef<AgentTopologyGraphHandle, Props>(
                     top: rect.y,
                     width: rect.w,
                     height: rect.h,
-                    backgroundColor: isWireAgentTarget
-                      ? "color-mix(in srgb, var(--accent) 13%, var(--card-bg-soft))"
-                      : isDisconnected
-                        ? "color-mix(in srgb, #f59e0b 9%, var(--card-bg-soft))"
-                        : selectedNow
-                          ? "color-mix(in srgb, var(--accent) 8%, var(--card-bg-soft))"
-                          : "var(--card-bg-soft)",
-                    borderColor: isWireAgentTarget
-                      ? "var(--accent)"
-                      : isDisconnected
-                        ? "#f59e0b"
-                        : selectedNow
-                          ? "color-mix(in srgb, var(--accent) 68%, var(--border-strong))"
-                          : "var(--border)",
-                    boxShadow: isWireAgentTarget
-                      ? "0 0 0 2px var(--accent), 0 0 0 7px color-mix(in srgb, var(--accent) 16%, transparent), 0 16px 32px -22px rgba(0, 0, 0, 0.5)"
-                      : isDisconnected
-                        ? "0 0 0 2px color-mix(in srgb, #f59e0b 24%, transparent), 0 10px 24px -24px rgba(0, 0, 0, 0.45)"
-                        : selectedNow
-                          ? "0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent), 0 14px 30px -22px rgba(0, 0, 0, 0.45)"
-                          : "0 10px 24px -24px rgba(0, 0, 0, 0.45)",
                   }}
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] border border-[color-mix(in_srgb,var(--accent)_26%,transparent)] bg-[var(--accent-soft)] text-[var(--accent)]">
                       <Icon name="sparkle" size={10} />
                     </span>
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold leading-none text-ink">
@@ -2531,15 +2513,15 @@ export const AgentTopologyGraph = forwardRef<AgentTopologyGraphHandle, Props>(
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-1.5 line-clamp-2 min-h-[28px] text-[10px] leading-[1.4] text-faint">
+                  <div className="mt-1.5 line-clamp-2 min-h-[28px] text-[10px] leading-[1.45] text-dim">
                     {description || <span className="italic opacity-70">未填写描述</span>}
                   </div>
                   {outputKey ? (
-                    <span className="mt-auto inline-flex w-fit max-w-full shrink-0 items-center truncate rounded-full border border-line bg-[var(--card-bg)] px-1.5 py-0.5 font-mono text-[9px] leading-none text-faint">
+                    <span className="mt-auto inline-flex w-fit max-w-full shrink-0 items-center truncate rounded-full border border-[color-mix(in_srgb,var(--accent)_18%,var(--border))] bg-[var(--inset)] px-1.5 py-0.5 font-mono text-[9px] leading-none text-dim">
                       {outputKey}
                     </span>
                   ) : (
-                    <span className="mt-auto text-[9px] leading-none text-faint/80">子智能体</span>
+                    <span className="mt-auto text-[9px] leading-none text-dim/80">子智能体</span>
                   )}
                 </div>
               );

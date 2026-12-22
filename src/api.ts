@@ -2478,6 +2478,8 @@ export interface AgentSubAgentConfig {
   instruction?: string | null;
   description?: string | null;
   outputKey?: string | null;
+  /** 该子智能体提示词是否隐藏（YAML / 继承隐藏来源）；为 true 时 instruction 为脱敏占位，保存由后端回填 */
+  promptHidden?: boolean | null;
 }
 
 /** 工作流内部连线（from 为 null 表示工作流入口 → 子节点） */
@@ -2535,6 +2537,8 @@ export interface AgentConfigSummary {
   enabled?: boolean | null;
   /** 配置来源：YAML（只读）/ CUSTOM（可编辑） */
   source?: string | null;
+  /** 提示词是否隐藏（YAML 智能体或继承自隐藏提示词的智能体） */
+  promptHidden?: boolean | null;
   model?: string | null;
   revision?: number | null;
   /** READY / FAILED / DISABLED / NOT_LOADED */
@@ -2550,6 +2554,8 @@ export interface AgentConfigDetail {
   enabled?: boolean | null;
   /** 配置来源：YAML（只读，仅可启停）/ CUSTOM（可编辑） */
   source?: string | null;
+  /** 提示词是否隐藏（YAML 或继承自隐藏提示词的配置：instruction 为脱敏占位） */
+  promptHidden?: boolean | null;
   revision?: number | null;
   status?: string | null;
   error?: string | null;
@@ -2564,6 +2570,8 @@ export interface SaveAgentConfigPayload {
   apiKey?: string | null;
   clearApiKey?: boolean;
   expectedRevision?: number | null;
+  /** 新建时继承隐藏提示词的来源智能体 ID（仅来源提示词被脱敏时需要，由后端回填真实提示词） */
+  inheritFromAgentId?: string | null;
 }
 
 /** 保存 YAML 智能体自定义项请求；对应 AiAgentConfigCustomRequestDTO。null 字段表示不修改该项 */

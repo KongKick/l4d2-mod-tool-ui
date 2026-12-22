@@ -358,6 +358,9 @@ function AgentFields({
   const trimmed = name.trim();
   const duplicate = Boolean(trimmed) && agentNames.filter((item) => item === trimmed).length > 1;
   const nameError = !trimmed ? "名称不能为空" : duplicate ? "名称与其他子智能体重复" : null;
+  /** YAML 只读或继承来的隐藏提示词：只显示脱敏说明，不把占位符当成正文展示给用户 */
+  const hiddenInstruction =
+    readOnly || Boolean(agent.promptHidden) || (agent.instruction ?? "").trim() === MASKED_INSTRUCTION;
   return (
     <>
       <div className={cx("grid gap-3", compact ? "grid-cols-1" : "md:grid-cols-2")}>
@@ -399,15 +402,22 @@ function AgentFields({
         />
       </label>
       <label className="mt-3 block">
-        <span className={LABEL_CLASS}>系统提示词 instruction</span>
+        <span className={LABEL_CLASS}>系统提示词 instruction{hiddenInstruction ? "（已隐藏）" : ""}</span>
         <textarea
           className="field font-mono"
           style={{ minHeight: compact ? 170 : 112, lineHeight: 1.6 }}
-          disabled={readOnly}
-          value={readOnly ? MASKED_INSTRUCTION : (agent.instruction ?? "")}
-          placeholder="描述角色、能力边界、回答风格以及如何使用工具…"
+          disabled={readOnly || hiddenInstruction}
+          value={hiddenInstruction ? "" : (agent.instruction ?? "")}
+          placeholder={hiddenInstruction ? "提示词已隐藏，保存时自动带入并继续隐藏" : "描述角色、能力边界、回答风格以及如何使用工具…"}
           onChange={(event) => onUpdate({ instruction: event.currentTarget.value })}
         />
+        {hiddenInstruction && (
+          <span className={HINT_CLASS}>
+            {readOnly
+              ? "该智能体由 YAML 文件配置，提示词不返回前端，不可查看或修改。"
+              : "该提示词继承自隐藏来源，不显示真实内容；保存时自动保留，新增子智能体请单独填写提示词。"}
+          </span>
+        )}
       </label>
     </>
   );
