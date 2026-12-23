@@ -2510,6 +2510,8 @@ export interface AgentConfigData {
   } | null;
   module?: {
     aiApi?: {
+      /** 引用的模型配置主表 ID；null/未设置表示手动填写模式 */
+      modelProviderId?: number | null;
       baseUrl?: string | null;
       apiKey?: string | null;
       completionsPath?: string | null;
@@ -2590,6 +2592,10 @@ export interface SaveAgentCustomPayload {
   embeddingsPath?: string | null;
   /** 模型名称；null 表示保持不变 */
   model?: string | null;
+  /** 引用的模型配置主表 ID；非 null 表示切换到模型配置库 */
+  modelProviderId?: number | null;
+  /** true 表示解除模型配置库引用，切换回手动填写模式 */
+  clearModelProvider?: boolean | null;
   /** 完整 MCP 列表（本地 + 远程） */
   toolMcpList: AgentToolMcp[];
   /** 技能目录列表 */
@@ -2737,6 +2743,79 @@ export function importAgentConfigFile(
     path,
     format,
   });
+}
+
+/* ============================================================
+   模型配置库（后端 AiModelProviderController）
+   接口：/api/v1/aiAgent/modelProviders；主表 URL+Key，子表模型 ID
+   ============================================================ */
+
+/** 模型配置主表；apiKeySet 仅表示是否已配置密钥，接口不返回密钥明文 */
+export interface AgentModelProvider {
+  id: number;
+  name: string;
+  baseUrl: string;
+  apiKeySet: boolean;
+  completionsPath: string;
+  embeddingsPath: string;
+  /** 子表模型 ID 列表 */
+  models: string[];
+  /** 写入后重新应用引用智能体的失败说明；读取接口为空 */
+  warnings?: string[];
+}
+
+/** 新建/修改模型配置主表请求 */
+export interface SaveAgentModelProviderPayload {
+  name: string;
+  baseUrl: string;
+  /** 空白表示不修改/不设置密钥；显式清除请传 clearApiKey */
+  apiKey?: string | null;
+  clearApiKey?: boolean | null;
+  completionsPath?: string | null;
+  embeddingsPath?: string | null;
+  /** 新建时随主表一起入库的模型 ID 列表；修改接口忽略 */
+  models?: string[] | null;
+}
+
+/** 查询模型配置库全部主表及子表模型 */
+export async function listAgentModelProviders(): Promise<AgentModelProvider[]> {
+  const list = await apiGet<AgentModelProvider[] | null>("/api/v1/aiAgent/modelProviders");
+  return list ?? [];
+}
+
+/** 新建模型配置主表 */
+export function createAgentModelProvider(
+  payload: SaveAgentModelProviderPayload,
+): Promise<AgentModelProvider> {
+  return apiPost<AgentModelProvider>("/api/v1/aiAgent/modelProviders", payload);
+}
+
+/** 修改模型配置主表：apiKey 留空保持旧密钥，clearApiKey=true 显式清除 */
+export function updateAgentModelProvider(
+  id: number,
+  payload: SaveAgentModelProviderPayload,
+): Promise<AgentModelProvider> {
+  return apiPut<AgentModelProvider>(`/api/v1/aiAgent/modelProviders/${id}`, payload);
+}
+
+/** 删除模型配置主表及其全部模型；被智能体引用时后端拒绝 */
+export function deleteAgentModelProvider(id: number): Promise<boolean> {
+  return apiDelete<boolean>(`/api/v1/aiAgent/modelProviders/${id}`);
+}
+
+/** 向模型配置主表添加模型 ID */
+export function addAgentModelProviderModel(id: number, modelName: string): Promise<AgentModelProvider> {
+  return apiPost<AgentModelProvider>(`/api/v1/aiAgent/modelProviders/${id}/models`, { modelName });
+}
+
+/** 从模型配置主表删除模型 ID；被智能体引用时后端拒绝（query 参数兼容模型名中的斜杠） */
+export function deleteAgentModelProviderModel(
+  id: number,
+  modelName: string,
+): Promise<AgentModelProvider> {
+  return apiDelete<AgentModelProvider>(
+    `/api/v1/aiAgent/modelProviders/${id}/models?modelName=${encodeURIComponent(modelName)}`,
+  );
 }
 
 /** 查询可挂载的内置 MCP 工具与插件候选项 */

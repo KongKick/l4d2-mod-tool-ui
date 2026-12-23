@@ -17,6 +17,7 @@ import { WorkshopPanel } from "./components/WorkshopPanel";
 import { DownloadPanel } from "./components/DownloadPanel";
 import { ToolboxPanel } from "./components/ToolboxPanel";
 import { AgentPanel } from "./components/AgentPanel";
+import { ModelConfigPanel } from "./components/ModelConfigPanel";
 import { AboutPanel } from "./components/AboutPanel";
 import { ThemePanel } from "./components/ThemePanel";
 import { Toast, type ToastPayload } from "./components/Toast";
@@ -45,6 +46,7 @@ type View =
   | "recycle"
   | "tools"
   | "agent"
+  | "model-config"
   | "about";
 
 /** 设置页内的二级页面状态：打开/关闭期间两页都保持挂载，避免快照导致玻璃文字重影 */
@@ -69,6 +71,7 @@ const TABS: { id: View; label: string; caption: string; icon: IconName }[] = [
   { id: "recycle", label: "回收站", caption: "恢复或彻底删除", icon: "trash" },
   { id: "tools", label: "工具箱", caption: "VPK 与诊断工具", icon: "wrench" },
   { id: "agent", label: "AI 助手", caption: "智能体对话", icon: "sparkle" },
+  { id: "model-config", label: "模型供应商", caption: "管理 URL、Key 与模型 ID", icon: "database" },
 ];
 
 /**
@@ -149,7 +152,12 @@ const StableAgentPanel = memo(
   (prev, next) =>
     prev.onNotify === next.onNotify &&
     prev.active === next.active &&
-    prev.onConfigRefresh === next.onConfigRefresh,
+    prev.onConfigRefresh === next.onConfigRefresh &&
+    prev.onOpenModelConfig === next.onOpenModelConfig,
+);
+const StableModelConfigPanel = memo(
+  ModelConfigPanel,
+  (prev, next) => prev.onNotify === next.onNotify && prev.active === next.active,
 );
 
 /** 「关于」不进导航栏，只从设置页进入，但标题区仍需要它的标题文案 */
@@ -164,7 +172,7 @@ const ABOUT_TAB: { id: View; label: string; caption: string; icon: IconName } = 
 const GAME_VIEWS: View[] = ["launch", "mods"];
 const RESOURCE_VIEWS: View[] = ["snapshots", "servers", "workshop", "downloads"];
 const MAINTAIN_VIEWS: View[] = ["conflicts", "recycle", "tools"];
-const AI_VIEWS: View[] = ["agent"];
+const AI_VIEWS: View[] = ["agent", "model-config"];
 const SECTIONS: SidebarSection[] = [
   { title: "游戏", items: TABS.filter((tab) => GAME_VIEWS.includes(tab.id)) },
   { title: "资源", items: TABS.filter((tab) => RESOURCE_VIEWS.includes(tab.id)) },
@@ -198,6 +206,9 @@ function App() {
     toastIdRef.current += 1;
     setToast({ id: toastIdRef.current, text });
   }, []);
+  // 智能体配置面板里跳转「模型配置」的稳定回调：最新实现每次渲染写入 ref
+  const openModelConfigRef = useRef<() => void>(() => {});
+  const openModelConfig = useCallback(() => openModelConfigRef.current(), []);
   const dismissToast = useCallback(() => setToast(null), []);
   const [showSettings, setShowSettings] = useState(false);
   const [showTheme, setShowTheme] = useState(false);
@@ -727,6 +738,7 @@ function App() {
     }
     navigateTo(id, origin);
   }
+  openModelConfigRef.current = () => selectView("model-config");
 
   /** 设置开关本体；VPK 页打开时由外层先关闭浏览页 */
   function toggleSettingsNow(origin?: NavOrigin) {
@@ -886,7 +898,14 @@ function App() {
             onChanged={() => setRefreshKey((k) => k + 1)}
           />
         ) : page === "agent" ? (
-          <StableAgentPanel onNotify={notify} active={active} onConfigRefresh={reloadConfig} />
+          <StableAgentPanel
+            onNotify={notify}
+            active={active}
+            onConfigRefresh={reloadConfig}
+            onOpenModelConfig={openModelConfig}
+          />
+        ) : page === "model-config" ? (
+          <StableModelConfigPanel onNotify={notify} active={active} />
         ) : null}
       </div>
     );

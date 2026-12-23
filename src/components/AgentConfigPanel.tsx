@@ -19,6 +19,7 @@ import {
   importAgentConfigFile,
   importAgentConfigText,
   listAgentConfigs,
+  listAgentModelProviders,
   saveAgentConfig,
   saveAgentCustomConfig,
   setAgentConfigEnabled,
@@ -28,6 +29,7 @@ import {
   type AgentConfigImportResult,
   type AgentConfigOptions,
   type AgentConfigSummary,
+  type AgentModelProvider,
   type AgentSubAgentConfig,
   type AgentToolMcp,
   type AgentWorkflowConfig,
@@ -37,7 +39,7 @@ import { AgentAdvancedEditor } from "./AgentAdvancedEditor";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
-import { ConfirmDialog } from "./ui";
+import { ConfirmDialog, Segmented } from "./ui";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
@@ -52,6 +54,8 @@ interface Props {
   /** 保存/应用成功后通知父组件；revision 为生效配置的版本号 */
   onChanged: (agentId: string, revision: number | null) => void;
   onNotify: (msg: string) => void;
+  /** 打开独立的「模型供应商」管理页（存在时在模型接入页签显示入口） */
+  onOpenModelConfig?: () => void;
 }
 
 type TabKey = "basic" | "model" | "prompt" | "tools" | "advanced";
@@ -420,7 +424,7 @@ function Field({
   );
 }
 
-export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
+export function AgentConfigPanel({ onBack, onChanged, onNotify, onOpenModelConfig }: Props) {
   const [summaries, setSummaries] = useState<AgentConfigSummary[]>([]);
   const [options, setOptions] = useState<AgentConfigOptions>({
     localMcpServices: [],
@@ -443,6 +447,12 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   const [apiKey, setApiKey] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [showKey, setShowKey] = useState(false);
+  /** 模型来源模式：从模型供应商库选择 / 手动填写 */
+  const [modelMode, setModelMode] = useState<"library" | "manual">("manual");
+  const [modelProviders, setModelProviders] = useState<AgentModelProvider[]>([]);
+  const [modelProvidersLoading, setModelProvidersLoading] = useState(false);
+  const [modelProvidersLoaded, setModelProvidersLoaded] = useState(false);
+  const [modelProvidersError, setModelProvidersError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("basic");
   /** 顶部标签切换时下方内容的滑入方向：forward 从右侧进，backward 从左侧进，none 不播放 */
   const [tabSlide, setTabSlide] = useState<"none" | "forward" | "backward">("none");
@@ -482,12 +492,33 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
   const mountedRef = useRef(true);
   /** 继承来源异步读取的请求序号：切换配置/新草稿/导入时递增，丢弃过期响应 */
   const inheritRequestRef = useRef(0);
+  /** 模型供应商列表异步读取的请求序号：避免切换页签/卸载后的过期响应覆盖状态 */
+  const modelProviderRequestRef = useRef(0);
 
   function resetInheritance() {
     inheritRequestRef.current += 1;
     setInheritSourceId("");
     setInheritInfo(null);
     setInheriting(false);
+  }
+  /** 读取独立模型供应商库的主表与子表模型；供模型接入页签快速选择 */
+  async function loadModelProviders() {
+    const requestId = ++modelProviderRequestRef.current;
+    setModelProvidersLoading(true);
+    setModelProvidersError(null);
+    try {
+      const list = await listAgentModelProviders();
+      if (!mountedRef.current || modelProviderRequestRef.current !== requestId) return;
+      setModelProviders(list);
+      setModelProvidersLoaded(true);
+    } catch (e) {
+      if (!mountedRef.current || modelProviderRequestRef.current !== requestId) return;
+      setModelProvidersError("读取模型供应商失败：" + errorText(e));
+    } finally {
+      if (mountedRef.current && modelProviderRequestRef.current === requestId) {
+        setModelProvidersLoading(false);
+      }
+    }
   }
   /** 左侧智能体条目的悬浮卡片（通用毛玻璃悬浮卡），替代原生 title 系统提示 */
   const summaryCard = useHoverCard();
@@ -546,12 +577,19 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
         if (mountedRef.current) setOptionsError("读取可选工具失败：" + errorText(e));
       }
     })();
+    void loadModelProviders();
     return () => {
       mountedRef.current = false;
     };
     // 仅首次进入配置页时拉取一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (tab === "model") void loadModelProviders();
+    // 每次进入「模型接入」时同步最新的模型供应商库；切换页签不会清空表单其他状态
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   /**
    * 有未保存修改时先弹应用内毛玻璃确认框，确认后才执行动作；没有修改则直接执行。
@@ -574,7 +612,9 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
 
   function applyDetail(next: AgentConfigDetail, preserveTab = false) {
     setDetail(next);
-    setConfig(cloneConfig(next.config ?? {}));
+    const nextConfig = cloneConfig(next.config ?? {});
+    setConfig(nextConfig);
+    setModelMode(nextConfig.module?.aiApi?.modelProviderId != null ? "library" : "manual");
     setApiKey("");
     setClearApiKey(false);
     setShowKey(false);
@@ -618,6 +658,8 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       setNewAgentId(nextAgentIdFrom(summaries));
       setDetail(null);
       setConfig(newAgentTemplate());
+      // 模型供应商库非空时新建配置默认走「从模型供应商选择」，否则回退到手动填写
+      setModelMode(modelProviders.length > 0 ? "library" : "manual");
       setApiKey("");
       setClearApiKey(false);
       setShowKey(false);
@@ -739,6 +781,83 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     }));
   }
 
+  /** 校验模型库模式是否已选择主表与模型 ID；列表未加载成功时仅做非空校验，由后端最终裁决 */
+  function validateLibraryBinding(data: AgentConfigData): string | null {
+    if (modelMode !== "library") return null;
+    const providerId = data.module?.aiApi?.modelProviderId;
+    if (providerId == null) return "请选择模型供应商";
+    const model = (data.module?.chatModel?.model ?? "").trim();
+    if (!model) return "请选择模型 ID";
+    if (modelProvidersLoaded) {
+      const provider = modelProviders.find((item) => item.id === providerId);
+      if (!provider) return "所选模型供应商已不存在，请重新选择，或在「模型供应商」页刷新后重试";
+      if (!provider.models.includes(model)) return "所选模型 ID 不在该模型供应商中，请重新选择";
+    }
+    return null;
+  }
+
+  /** 切换模型来源模式；绑定关系只在保存时落库，解除引用时清空手动密钥输入状态 */
+  function handleModelModeChange(next: "library" | "manual") {
+    if (!config || next === modelMode) return;
+    if (next === "manual") {
+      setModelMode("manual");
+      setApiKey("");
+      setClearApiKey(false);
+      setShowKey(false);
+      updateAiApi({ modelProviderId: null });
+      return;
+    }
+    setModelMode("library");
+    setApiKey("");
+    setClearApiKey(false);
+    setShowKey(false);
+    if (config.module?.aiApi?.modelProviderId != null) {
+      updateAiApi({ modelProviderId: null });
+    } else {
+      setDirty(true);
+    }
+    setError(null);
+  }
+
+  /** 模型库模式：选择主表配置，自动带出 URL / 路径并尽量保留或自动选中子表模型 */
+  function handleSelectModelProvider(value: string) {
+    if (!config) return;
+    if (!value) {
+      updateAiApi({ modelProviderId: null });
+      setError(null);
+      return;
+    }
+    const providerId = Number(value);
+    const provider = modelProviders.find((item) => item.id === providerId);
+    if (!provider) return;
+    const currentModel = (config.module?.chatModel?.model ?? "").trim();
+    const nextModel = provider.models.includes(currentModel)
+      ? currentModel
+      : (provider.models[0] ?? "");
+    updateModule((module) => ({
+      ...module,
+      aiApi: {
+        ...(module.aiApi ?? {}),
+        modelProviderId: provider.id,
+        baseUrl: provider.baseUrl,
+        apiKey: null,
+        completionsPath: provider.completionsPath,
+        embeddingsPath: provider.embeddingsPath,
+      },
+      chatModel: { ...(module.chatModel ?? {}), model: nextModel },
+    }));
+    setApiKey("");
+    setClearApiKey(false);
+    setShowKey(false);
+    setError(null);
+  }
+
+  /** 模型库模式：在同一主表下切换模型 ID */
+  function handleSelectLibraryModel(value: string) {
+    updateChatModel({ model: value });
+    setError(null);
+  }
+
   function switchTab(next: TabKey) {
     if (next === tab || !config) return;
     setHoverTool(null);
@@ -769,6 +888,20 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     const baselineChat = detail?.config?.module?.chatModel;
     const nextAiApi = config.module?.aiApi;
     const nextChat = config.module?.chatModel;
+    const baselineProviderId = baselineAiApi?.modelProviderId ?? null;
+    const nextProviderId = nextAiApi?.modelProviderId ?? null;
+    const usingLibrary = modelMode === "library";
+    /** 基线是否已绑定模型库：绑定态智能体表不保存密钥副本 */
+    const storedKeyBefore = Boolean(detail?.apiKeySet) && baselineProviderId === null;
+
+    if (usingLibrary) {
+      const bindingError = validateLibraryBinding(config);
+      if (bindingError) {
+        setError(bindingError);
+        onNotify("无法保存：" + bindingError);
+        return;
+      }
+    }
 
     const nextTools = nextChat?.toolMcpList ?? [];
     const nextSkills = nextChat?.skillList ?? [];
@@ -779,31 +912,46 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     const nextBaseUrl = (nextAiApi?.baseUrl ?? "").trim();
     const baselineBaseUrl = (baselineAiApi?.baseUrl ?? "").trim();
     const baseUrlChanged =
-      Boolean(nextBaseUrl) && nextBaseUrl !== MASKED_VALUE && !deepEqual(nextBaseUrl, baselineBaseUrl);
+      !usingLibrary &&
+      Boolean(nextBaseUrl) &&
+      nextBaseUrl !== MASKED_VALUE &&
+      !deepEqual(nextBaseUrl, baselineBaseUrl);
 
     const nextCompletionsPath = nextAiApi?.completionsPath ?? "";
-    const completionsChanged = nextCompletionsPath !== (baselineAiApi?.completionsPath ?? "");
+    const completionsChanged =
+      !usingLibrary && nextCompletionsPath !== (baselineAiApi?.completionsPath ?? "");
 
     const nextEmbeddingsPath = nextAiApi?.embeddingsPath ?? "";
-    const embeddingsChanged = nextEmbeddingsPath !== (baselineAiApi?.embeddingsPath ?? "");
+    const embeddingsChanged =
+      !usingLibrary && nextEmbeddingsPath !== (baselineAiApi?.embeddingsPath ?? "");
 
     const nextModel = (nextChat?.model ?? "").trim();
     const baselineModel = (baselineChat?.model ?? "").trim();
     const modelChanged = !deepEqual(nextModel, baselineModel);
 
     const newApiKey = apiKey.trim();
-    const keyChanged = Boolean(newApiKey);
-    const clearKeyChanged = clearApiKey && Boolean(detail?.apiKeySet);
-    const modelAccessChanged =
-      baseUrlChanged ||
-      completionsChanged ||
-      embeddingsChanged ||
-      modelChanged ||
-      keyChanged ||
-      clearKeyChanged;
+    const keyChanged = !usingLibrary && Boolean(newApiKey);
+    const clearKeyChanged = !usingLibrary && clearApiKey && storedKeyBefore;
+    const clearProviderChanged = !usingLibrary && baselineProviderId !== null;
+    const providerChanged = usingLibrary && nextProviderId !== baselineProviderId;
+    const modelAccessChanged = usingLibrary
+      ? providerChanged || modelChanged
+      : baseUrlChanged ||
+        completionsChanged ||
+        embeddingsChanged ||
+        modelChanged ||
+        keyChanged ||
+        clearKeyChanged ||
+        clearProviderChanged;
 
     if (!nameChanged && !toolsChanged && !skillsChanged && !modelAccessChanged) {
       setError("没有需要保存的修改");
+      return;
+    }
+    if (clearProviderChanged && Boolean(config.isEnabled) && !keyChanged) {
+      const message = "解除模型供应商引用后需要重新填写 API Key";
+      setError(message);
+      onNotify("无法保存：" + message);
       return;
     }
 
@@ -812,12 +960,14 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     try {
       const updated = await saveAgentCustomConfig(selectedId, {
         agentName: nextName,
-        baseUrl: baseUrlChanged ? nextBaseUrl : null,
-        apiKey: keyChanged ? newApiKey : null,
+        baseUrl: usingLibrary ? null : baseUrlChanged ? nextBaseUrl : null,
+        apiKey: usingLibrary ? null : keyChanged ? newApiKey : null,
         clearApiKey: clearKeyChanged ? true : null,
-        completionsPath: completionsChanged ? nextCompletionsPath : null,
-        embeddingsPath: embeddingsChanged ? nextEmbeddingsPath : null,
-        model: modelChanged ? nextModel : null,
+        completionsPath: usingLibrary ? null : completionsChanged ? nextCompletionsPath : null,
+        embeddingsPath: usingLibrary ? null : embeddingsChanged ? nextEmbeddingsPath : null,
+        model: usingLibrary ? nextModel : modelChanged ? nextModel : null,
+        modelProviderId: usingLibrary ? nextProviderId : null,
+        clearModelProvider: clearProviderChanged ? true : null,
         toolMcpList: nextTools,
         skillList: nextSkills,
         expectedRevision: detail?.revision ?? null,
@@ -866,6 +1016,24 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
       },
     };
 
+    const libraryBindingError = validateLibraryBinding(mergedConfig);
+    if (libraryBindingError) {
+      setError(libraryBindingError);
+      onNotify("无法保存：" + libraryBindingError);
+      return;
+    }
+
+    // 原绑定模型库的配置切换到手动填写：数据库里没有密钥副本，启用态必须重新填写
+    const baselineProviderId = detail?.config?.module?.aiApi?.modelProviderId ?? null;
+    const manualAfterLibrary =
+      baselineProviderId !== null && mergedConfig.module?.aiApi?.modelProviderId == null;
+    if (manualAfterLibrary && Boolean(mergedConfig.isEnabled) && !apiKey.trim() && !clearApiKey) {
+      const message = "解除模型供应商引用后需要重新填写 API Key";
+      setError(message);
+      onNotify("无法保存：" + message);
+      return;
+    }
+
     const connectionIssues = collectAgentConnectionIssues(mergedConfig);
     if (connectionIssues.length > 0) {
       const message = formatAgentConnectionIssues(connectionIssues);
@@ -887,8 +1055,9 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     try {
       const saved = await saveAgentConfig(agentId, {
         config: mergedConfig,
-        apiKey: apiKey.trim() ? apiKey.trim() : null,
-        clearApiKey: clearApiKey,
+        // 绑定模型库时密钥只保存到主表，不向智能体表写入手动密钥
+        apiKey: modelMode === "library" ? null : apiKey.trim() ? apiKey.trim() : null,
+        clearApiKey: modelMode === "library" ? false : clearApiKey,
         expectedRevision: isNew ? null : (detail?.revision ?? null),
         inheritFromAgentId,
       });
@@ -1023,6 +1192,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
         setTab("basic");
         setDirty(false);
         setError(null);
+        setModelMode("manual");
         return;
       }
       const nextConfig = list[Math.min(Math.max(previousIndex, 0), list.length - 1)];
@@ -1273,6 +1443,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     next.agent = { ...(next.agent ?? {}), agentId: selectedId };
     if (!next.module) next.module = {};
     setConfig(next);
+    setModelMode(next.module.aiApi?.modelProviderId != null ? "library" : "manual");
     setApiKey(importedApiKey);
     setClearApiKey(false);
     setShowKey(false);
@@ -1308,6 +1479,7 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     setNewAgentId(id);
     setDetail(null);
     setConfig(next);
+    setModelMode(next.module.aiApi?.modelProviderId != null ? "library" : "manual");
     setApiKey(importedApiKey);
     setClearApiKey(false);
     setShowKey(false);
@@ -1477,6 +1649,15 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
     entryAgents.findIndex((agent) => (agent.name ?? "") === runnerAgentName),
   );
   const entryAgent = entryAgents[entryAgentIndex];
+  const currentModelProviderId = config?.module?.aiApi?.modelProviderId ?? null;
+  const baselineModelProviderId = detail?.config?.module?.aiApi?.modelProviderId ?? null;
+  const selectedModelProvider =
+    currentModelProviderId != null
+      ? modelProviders.find((item) => item.id === currentModelProviderId) ?? null
+      : null;
+  const selectedProviderModels = selectedModelProvider?.models ?? [];
+  /** 手动模式是否存在可沿用的已保存密钥；从模型库解除引用后密钥只在主表，需重新输入 */
+  const manualHasStoredKey = Boolean(detail?.apiKeySet) && baselineModelProviderId === null;
 
   function updateEntryInstruction(value: string) {
     updateConfig((prev) => {
@@ -1828,116 +2009,306 @@ export function AgentConfigPanel({ onBack, onChanged, onNotify }: Props) {
               )}
 
               {tab === "model" && (
-                // 宽屏两列铺满详情区：第一行「接口地址 + 模型名称」，第二行密钥整行，第三行两条路径并排；超宽（≥1920）第一行三列并排
-                <div className="grid w-full max-w-[640px] grid-cols-1 gap-3.5 2xl:max-w-none 2xl:grid-cols-2 3xl:grid-cols-3">
-                  <Field
-                    label="模型接口 Base URL"
-                    hint={
-                      readOnly
-                        ? "OpenAI 兼容接口地址。已配置时不回显原地址；留空沿用当前配置，输入新地址可覆盖"
-                        : "OpenAI 兼容接口地址，例如 http://127.0.0.1:7864"
-                    }
-                  >
-                    <input
-                      className="field font-mono"
-                      value={readOnly && config.module?.aiApi?.baseUrl === MASKED_VALUE ? "" : (config.module?.aiApi?.baseUrl ?? "")}
-                      placeholder={
-                        readOnly
-                          ? baseUrlConfigured
-                            ? "已配置（留空沿用 YAML 配置）"
-                            : "未配置，请输入 Base URL"
-                          : "http://127.0.0.1:7864"
-                      }
-                      onChange={(e) => updateAiApi({ baseUrl: e.currentTarget.value })}
-                    />
-                  </Field>
-                  <Field
-                    label="模型名称"
-                    hint={readOnly ? "模型名称来自 YAML 配置，可直接修改覆盖" : undefined}
-                  >
-                    <input
-                      className="field font-mono"
-                      value={config.module?.chatModel?.model ?? ""}
-                      placeholder="例如 deepseek-v4.1-flash"
-                      onChange={(e) => updateChatModel({ model: e.currentTarget.value })}
-                    />
-                  </Field>
-                  <Field
-                    label="API Key"
-                    className="2xl:col-span-2 3xl:col-span-1"
-                    hint={
-                      clearApiKey
-                        ? "保存后将清除已保存的密钥"
-                        : detail?.apiKeySet || apiKey
-                          ? "密钥不会回显；留空表示沿用已保存的密钥"
-                          : "请输入模型接口密钥"
-                    }
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <div className="relative min-w-0 flex-1">
-                        <input
-                          className="field pr-9 font-mono"
-                          type={showKey ? "text" : "password"}
-                          autoComplete="new-password"
-                          value={apiKey}
-                          placeholder={
-                            clearApiKey
-                              ? "保存后将清除密钥"
-                              : detail?.apiKeySet
-                                ? readOnly
-                                  ? "已配置（留空沿用 YAML 密钥）"
-                                  : "已配置（留空不修改）"
-                                : "请输入 API Key"
-                          }
-                          onChange={(e) => {
-                            setApiKey(e.currentTarget.value);
-                            if (e.currentTarget.value) setClearApiKey(false);
-                            setDirty(true);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="absolute top-1/2 right-2 -translate-y-1/2 text-faint hover:text-ink disabled:opacity-40"
-                          onClick={() => setShowKey((value) => !value)}
-                          title={showKey ? "隐藏密钥" : "显示密钥"}
-                        >
-                          <Icon name={showKey ? "eyeOff" : "eye"} size={14} />
-                        </button>
+                <div className="flex w-full max-w-[760px] flex-col gap-3.5 2xl:max-w-none">
+                  <div className="rounded-[12px] border border-line bg-[var(--card-bg-soft)] p-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-semibold text-ink">模型来源</div>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-faint">
+                          从「模型供应商」选择 URL、Key 与模型 ID，切换模型无需重复填写密钥；也可以手动填写单次配置。
+                        </p>
                       </div>
-                      {(detail?.apiKeySet || apiKey) && (
-                        <GlassButton
-                          size="xs"
-                          variant={clearApiKey ? "glass" : "ghost"}
-                          onClick={() => {
-                            setClearApiKey((value) => !value);
-                            setApiKey("");
-                            setDirty(true);
-                          }}
-                          title="清除已保存的 API Key"
-                        >
-                          {clearApiKey ? "取消清除" : "清除"}
-                        </GlassButton>
-                      )}
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <Segmented<"library" | "manual">
+                          variant="soft"
+                          value={modelMode}
+                          options={[
+                            { value: "library", label: "从模型供应商选择" },
+                            { value: "manual", label: "手动填写" },
+                          ]}
+                          onChange={handleModelModeChange}
+                        />
+                        {onOpenModelConfig && (
+                          <GlassButton
+                            size="xs"
+                            variant="ghost"
+                            onClick={onOpenModelConfig}
+                            title="打开独立的模型供应商管理页"
+                          >
+                            <Icon name="external" size={12} />
+                            管理模型供应商
+                          </GlassButton>
+                        )}
+                      </div>
                     </div>
-                  </Field>
-                  <div className="grid gap-3.5 sm:grid-cols-2 2xl:col-span-2 3xl:col-span-3">
-                    <Field label="Completions 路径" hint={readOnly ? "可直接修改并覆盖 YAML 配置" : undefined}>
-                      <input
-                        className="field font-mono"
-                        value={config.module?.aiApi?.completionsPath ?? ""}
-                        placeholder="v1/chat/completions"
-                        onChange={(e) => updateAiApi({ completionsPath: e.currentTarget.value })}
-                      />
-                    </Field>
-                    <Field label="Embeddings 路径" hint={readOnly ? "可直接修改并覆盖 YAML 配置" : undefined}>
-                      <input
-                        className="field font-mono"
-                        value={config.module?.aiApi?.embeddingsPath ?? ""}
-                        placeholder="v1/embeddings"
-                        onChange={(e) => updateAiApi({ embeddingsPath: e.currentTarget.value })}
-                      />
-                    </Field>
+
+                    {modelMode === "library" && (
+                      <div className="mt-3 flex flex-col gap-3">
+                        {modelProvidersLoading && !modelProvidersLoaded ? (
+                          <p className="text-[11.5px] text-faint">正在读取模型供应商…</p>
+                        ) : modelProvidersError && modelProviders.length === 0 ? (
+                          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--danger)]">
+                            <span>{modelProvidersError}</span>
+                            <GlassButton
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => void loadModelProviders()}
+                            >
+                              <Icon name="refresh" size={11} />
+                              重试
+                            </GlassButton>
+                          </div>
+                        ) : modelProviders.length === 0 ? (
+                          <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-dashed border-line px-3 py-2.5 text-[11.5px] text-faint">
+                            <span>
+                              还没有模型供应商，请先到「模型供应商」新建 Base URL / API Key 配置并添加模型 ID。
+                            </span>
+                            {onOpenModelConfig && (
+                              <GlassButton size="xs" variant="glass" onClick={onOpenModelConfig}>
+                                <Icon name="database" size={11} />
+                                去配置模型
+                              </GlassButton>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid gap-3.5 sm:grid-cols-2">
+                              <Field label="模型供应商（URL / Key / 路径）">
+                                <select
+                                  className="field"
+                                  value={currentModelProviderId ?? ""}
+                                  onChange={(e) => handleSelectModelProvider(e.currentTarget.value)}
+                                >
+                                  <option value="">请选择模型供应商</option>
+                                  {modelProviders.map((provider) => (
+                                    <option key={provider.id} value={provider.id}>
+                                      {provider.name} · {provider.baseUrl}
+                                    </option>
+                                  ))}
+                                </select>
+                              </Field>
+                              <Field
+                                label="模型 ID"
+                                hint={
+                                  !selectedModelProvider
+                                    ? "选择模型供应商后自动带出模型列表"
+                                    : selectedProviderModels.length === 0
+                                      ? "该模型供应商还没有模型 ID，请先到「模型供应商」添加"
+                                      : "同一模型供应商内切换模型会自动沿用该模型供应商的 URL 与 API Key"
+                                }
+                              >
+                                <select
+                                  className="field font-mono"
+                                  value={config.module?.chatModel?.model ?? ""}
+                                  disabled={!selectedModelProvider}
+                                  onChange={(e) => handleSelectLibraryModel(e.currentTarget.value)}
+                                >
+                                  <option value="">
+                                    {selectedModelProvider
+                                      ? selectedProviderModels.length > 0
+                                        ? "请选择模型 ID"
+                                        : "暂无模型 ID"
+                                      : "请选择模型供应商"}
+                                  </option>
+                                  {selectedProviderModels.map((model) => (
+                                    <option key={model} value={model}>
+                                      {model}
+                                    </option>
+                                  ))}
+                                </select>
+                              </Field>
+                            </div>
+
+                            {currentModelProviderId != null &&
+                              !selectedModelProvider &&
+                              modelProvidersLoaded && (
+                                <p className="text-[11.5px] leading-relaxed text-[var(--danger)]">
+                                  当前引用的模型供应商已不存在，请重新选择；或者点击「管理模型供应商」刷新模型供应商列表。
+                                </p>
+                              )}
+
+                            {selectedModelProvider && (
+                              <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-[10px] border border-line bg-[var(--card-bg)] px-3 py-2.5 text-[11.5px] sm:grid-cols-2">
+                                <div className="min-w-0">
+                                  <span className="text-faint">Base URL</span>
+                                  <div className="mt-0.5 break-all font-mono text-dim">
+                                    {selectedModelProvider.baseUrl}
+                                  </div>
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="text-faint">API Key</span>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={
+                                        selectedModelProvider.apiKeySet
+                                          ? "text-[var(--accent)]"
+                                          : "text-dim"
+                                      }
+                                    >
+                                      {selectedModelProvider.apiKeySet ? "已配置" : "未配置"}
+                                    </span>
+                                    <span className="text-[10.5px] text-faint">
+                                      （密钥不回显，智能体不会保存密钥副本）
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="text-faint">Completions 路径</span>
+                                  <div className="mt-0.5 break-all font-mono text-dim">
+                                    {selectedModelProvider.completionsPath || "v1/chat/completions"}
+                                  </div>
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="text-faint">Embeddings 路径</span>
+                                  <div className="mt-0.5 break-all font-mono text-dim">
+                                    {selectedModelProvider.embeddingsPath || "v1/embeddings"}
+                                  </div>
+                                </div>
+                                <p className="text-[10.5px] leading-relaxed text-faint sm:col-span-2">
+                                  {readOnly
+                                    ? "该智能体由 YAML 配置，可自由切换模型供应商与模型 ID；URL、Key、路径统一在「模型供应商」维护。"
+                                    : "保存后智能体将绑定该模型供应商；之后其 URL / Key / 路径变化时，已启用智能体会自动尝试重新应用。"}
+                                </p>
+                              </div>
+                            )}
+
+                            {modelProvidersError && modelProviders.length > 0 && (
+                              <p className="text-[11px] leading-relaxed text-[var(--danger)]">
+                                {modelProvidersError}（当前显示的是上次读取结果）
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
+
+                  {modelMode === "manual" && (
+                    <div className="grid grid-cols-1 gap-3.5 2xl:grid-cols-2 3xl:grid-cols-3">
+                      <Field
+                        label="模型接口 Base URL"
+                        hint={
+                          readOnly
+                            ? "OpenAI 兼容接口地址。已配置时不回显原地址；留空沿用当前配置，输入新地址可覆盖"
+                            : "OpenAI 兼容接口地址，例如 http://127.0.0.1:7864"
+                        }
+                      >
+                        <input
+                          className="field font-mono"
+                          value={
+                            readOnly && config.module?.aiApi?.baseUrl === MASKED_VALUE
+                              ? ""
+                              : (config.module?.aiApi?.baseUrl ?? "")
+                          }
+                          placeholder={
+                            readOnly
+                              ? baseUrlConfigured
+                                ? "已配置（留空沿用 YAML 配置）"
+                                : "未配置，请输入 Base URL"
+                              : "http://127.0.0.1:7864"
+                          }
+                          onChange={(e) => updateAiApi({ baseUrl: e.currentTarget.value })}
+                        />
+                      </Field>
+                      <Field
+                        label="模型名称"
+                        hint={readOnly ? "模型名称来自 YAML 配置，可直接修改覆盖" : undefined}
+                      >
+                        <input
+                          className="field font-mono"
+                          value={config.module?.chatModel?.model ?? ""}
+                          placeholder="例如 deepseek-v4.1-flash"
+                          onChange={(e) => updateChatModel({ model: e.currentTarget.value })}
+                        />
+                      </Field>
+                      <Field
+                        label="API Key"
+                        className="2xl:col-span-2 3xl:col-span-1"
+                        hint={
+                          clearApiKey
+                            ? "保存后将清除已保存的密钥"
+                            : manualHasStoredKey || apiKey
+                              ? "密钥不会回显；留空表示沿用已保存的密钥"
+                              : baselineModelProviderId !== null
+                                ? "已解除模型供应商引用，原来的密钥只保存在模型供应商中；切换为手动填写后请重新输入 API Key"
+                                : "请输入模型接口密钥"
+                        }
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative min-w-0 flex-1">
+                            <input
+                              className="field pr-9 font-mono"
+                              type={showKey ? "text" : "password"}
+                              autoComplete="new-password"
+                              value={apiKey}
+                              placeholder={
+                                clearApiKey
+                                  ? "保存后将清除密钥"
+                                  : manualHasStoredKey
+                                    ? readOnly
+                                      ? "已配置（留空沿用 YAML 密钥）"
+                                      : "已配置（留空不修改）"
+                                    : baselineModelProviderId !== null
+                                      ? "解除引用后请输入新的 API Key"
+                                      : "请输入 API Key"
+                              }
+                              onChange={(e) => {
+                                setApiKey(e.currentTarget.value);
+                                if (e.currentTarget.value) setClearApiKey(false);
+                                setDirty(true);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="absolute top-1/2 right-2 -translate-y-1/2 text-faint hover:text-ink disabled:opacity-40"
+                              onClick={() => setShowKey((value) => !value)}
+                              title={showKey ? "隐藏密钥" : "显示密钥"}
+                            >
+                              <Icon name={showKey ? "eyeOff" : "eye"} size={14} />
+                            </button>
+                          </div>
+                          {(manualHasStoredKey || Boolean(apiKey) || clearApiKey) && (
+                            <GlassButton
+                              size="xs"
+                              variant={clearApiKey ? "glass" : "ghost"}
+                              onClick={() => {
+                                setClearApiKey((value) => !value);
+                                setApiKey("");
+                                setDirty(true);
+                              }}
+                              title="清除已保存的 API Key"
+                            >
+                              {clearApiKey ? "取消清除" : "清除"}
+                            </GlassButton>
+                          )}
+                        </div>
+                      </Field>
+                      <div className="grid gap-3.5 sm:grid-cols-2 2xl:col-span-2 3xl:col-span-3">
+                        <Field
+                          label="Completions 路径"
+                          hint={readOnly ? "可直接修改并覆盖 YAML 配置" : undefined}
+                        >
+                          <input
+                            className="field font-mono"
+                            value={config.module?.aiApi?.completionsPath ?? ""}
+                            placeholder="v1/chat/completions"
+                            onChange={(e) => updateAiApi({ completionsPath: e.currentTarget.value })}
+                          />
+                        </Field>
+                        <Field
+                          label="Embeddings 路径"
+                          hint={readOnly ? "可直接修改并覆盖 YAML 配置" : undefined}
+                        >
+                          <input
+                            className="field font-mono"
+                            value={config.module?.aiApi?.embeddingsPath ?? ""}
+                            placeholder="v1/embeddings"
+                            onChange={(e) => updateAiApi({ embeddingsPath: e.currentTarget.value })}
+                          />
+                        </Field>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

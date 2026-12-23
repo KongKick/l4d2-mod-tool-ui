@@ -35,6 +35,8 @@ interface Props {
   active: boolean;
   /** 每轮对话结束后通知父组件重新同步配置（AI 可能通过 MCP 工具改了游戏目录等设置） */
   onConfigRefresh?: () => void;
+  /** 从智能体配置页跳转到独立的「模型配置」管理页 */
+  onOpenModelConfig?: () => void;
 }
 
 /** 对话模式：stream 走 /chatStream 流式读取，sync 走 /chat 一次性返回 */
@@ -160,7 +162,7 @@ const MessageBubble = memo(function MessageBubble({ msg }: { msg: ChatMessage })
   );
 });
 
-export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
+export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfig }: Props) {
   const [agents, setAgents] = useState<AgentConfigItem[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [agentsError, setAgentsError] = useState<string | null>(null);
@@ -690,6 +692,14 @@ export function AgentPanel({ onNotify, active, onConfigRefresh }: Props) {
               void loadAgents();
             }}
             onNotify={onNotify}
+            onOpenModelConfig={
+              onOpenModelConfig
+                ? () => {
+                    closeConfig();
+                    onOpenModelConfig();
+                  }
+                : undefined
+            }
           />
         </div>
       )}
