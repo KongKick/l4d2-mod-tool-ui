@@ -1,13 +1,15 @@
 /**
  * AI 助手对话页。
  *
- * <p>基础链路：加载智能体列表（GET /queryAiAgentConfigList）→ 首次发送时创建会话（POST /createSession）
- * → 发送消息（流式 POST /chatStream 或普通 POST /chat）。
+ * <p>基础链路：加载智能体列表（GET /queryAiAgentConfigList）→ 加载历史会话（POST /listChatSessions）
+ * → 新建/切换会话 → 发送消息（流式 POST /chatStream 或普通 POST /chat）→ 切换历史会话时用
+ * POST /listSessionTurns 回填消息。
  *
  * <p>后端现状与约定：
- * 1. ChatService 按 userId 复用会话（computeIfAbsent），同一 userId 重复 createSession 拿到的还是旧 sessionId，
- *    所以「新会话」= 换一个新的 userId + 清空本地消息。
- * 2. /chatStream 通过 SSE 帧推送 `data: {"type":"thinking|content|done|error",...}\n\n`，
+ * 1. 会话持久化在 SQLite（ai_chat_session / ai_chat_event / ai_chat_turn）；
+ *    每次 createSession 都新建一个会话，历史会话按 (agentId, userId) 查询，重启后端不丢。
+ * 2. userId 是桌面端固定值，不再用来区分会话；选中历史会话就是带上它的 sessionId。
+ * 3. /chatStream 通过 SSE 帧推送 `data: {"type":"thinking|content|done|error",...}\n\n`，
  *    其中 thinking 是模型推理过程增量、content 是正式回答增量，前端分开累加并分别展示。
  */
 
@@ -17,8 +19,14 @@ import {
   chatAgent,
   chatAgentStream,
   createAgentSession,
+  deleteChatSession,
+  listChatSessions,
+  listSessionTurns,
   queryAiAgentConfigList,
+  renameChatSession,
   type AgentConfigItem,
+  type ChatSessionSummary,
+  type ChatTurnItem,
 } from "../api";
 import { AgentConfigPanel } from "./AgentConfigPanel";
 import { GlassButton } from "./GlassButton";
@@ -62,16 +70,30 @@ interface ChatMessage {
   aborted?: boolean;
 }
 
-/** 快速验证用的示例问题 */
-const SUGGESTIONS = ["你好，先做个自我介绍", "1 + 1 等于几？"];
+/** 空会话时的常用示例问题 */
+const SUGGESTIONS = ["帮我排查 Mod 冲突", "游戏报错闪退怎么排查？"];
 
-/** 生成新的 userId；后端按 userId 复用会话，换 userId 才能拿到新的 sessionId */
-function newUserId(): string {
-  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
+/** 桌面端固定用户标识：会话归属按 (agentId, userId) 查询，同一台电脑固定使用该值 */
+const DESKTOP_USER_ID = "desktop-local";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 会话列表项的时间展示：今天显示时分，今年显示月日，更早显示年月日 */
+function formatSessionTime(epochMs?: number | null): string {
+  if (!epochMs) return "";
+  const time = new Date(epochMs);
+  if (Number.isNaN(time.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    time.getFullYear() === now.getFullYear() &&
+    time.getMonth() === now.getMonth() &&
+    time.getDate() === now.getDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (sameDay) return `${pad(time.getHours())}:${pad(time.getMinutes())}`;
+  if (time.getFullYear() === now.getFullYear()) return `${time.getMonth() + 1}/${time.getDate()}`;
+  return `${time.getFullYear()}/${time.getMonth() + 1}/${time.getDate()}`;
 }
 
 /** 智能体胶囊的悬浮卡片内容：名称 + ID + 描述，替代原生 title 的系统黄框 */
@@ -167,9 +189,13 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [agentsError, setAgentsError] = useState<string | null>(null);
   const [agentId, setAgentId] = useState("");
-  // 后端以 userId 为会话复用键：「新会话」换个 userId 即可拿到新的 sessionId
-  const [userId, setUserId] = useState(newUserId);
+  // 当前激活的会话 ID；为空表示“新会话草稿”，发送首条消息时再调用 createSession 落库
   const [sessionId, setSessionId] = useState("");
+  // 历史会话列表（当前智能体 + 桌面端 userId 维度）
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  // 切换历史会话时正在回填轮次
+  const [loadingTurns, setLoadingTurns] = useState(false);
   const [mode, setMode] = useState<ChatMode>("stream");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -192,6 +218,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   const agentIdRef = useRef("");
   // 每次发送自增；新会话/中止后旧请求的回调据此丢弃，避免串台
   const runSeqRef = useRef(0);
+  // 每次切换会话自增；慢的历史轮次响应回来时发现序号变了就丢弃，避免串台
+  const turnLoadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const msgIdRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -205,6 +233,25 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     agentIdRef.current = agentId;
   }, [agentId]);
 
+  /** 拉取当前智能体的历史会话列表；targetAgentId 为空时用 agentIdRef 当前值 */
+  const loadSessions = useCallback(async (targetAgentId?: string) => {
+    const target = targetAgentId ?? agentIdRef.current;
+    if (!target) {
+      setSessions([]);
+      return;
+    }
+    setLoadingSessions(true);
+    try {
+      const list = await listChatSessions(target, DESKTOP_USER_ID);
+      // 只接受当前智能体的返回，避免快速切换智能体时旧响应覆盖新列表
+      if (agentIdRef.current === target) setSessions(list);
+    } catch (e) {
+      onNotify("获取历史会话失败：" + errorText(e));
+    } finally {
+      setLoadingSessions(false);
+    }
+  }, [onNotify]);
+
   const loadAgents = useCallback(async () => {
     if (loadingRef.current) return;
     loadingRef.current = true;
@@ -215,7 +262,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
       const currentId = agentIdRef.current;
       const prevSelected = agentsRef.current.find((item) => item.agentId === currentId);
       const nextSelected = list.find((item) => item.agentId === currentId);
-      // 配置热更新或当前智能体被禁用/装配失败时，旧 Runner 与会话已失效：清空对话并换新 userId
+      // 配置热更新或当前智能体被禁用/装配失败时，旧 Runner 与会话上下文已失效：清空当前对话回到新会话草稿
       const currentChanged =
         Boolean(currentId) &&
         prevSelected !== undefined &&
@@ -223,9 +270,9 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
           (prevSelected.configRevision ?? null) !== (nextSelected.configRevision ?? null));
       if (currentChanged) {
         invalidateRun();
+        turnLoadSeqRef.current += 1;
         setMessages([]);
         setSessionId("");
-        setUserId(newUserId());
         setInput("");
         onNotify(
           nextSelected
@@ -256,6 +303,12 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   useEffect(() => {
     if (active && !agentsLoaded) void loadAgents();
   }, [active, agentsLoaded, loadAgents]);
+
+  // 激活页面或切换智能体时，拉取该智能体的历史会话列表
+  useEffect(() => {
+    if (!active || !agentId) return;
+    void loadSessions(agentId);
+  }, [active, agentId, loadSessions]);
 
   // 新消息或流式增量到达时自动滚到底部
   useEffect(() => {
@@ -295,26 +348,109 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     setBusy(false);
   }
 
-  /** 切换智能体：清空当前对话，换新 userId，下一次发送时创建新会话 */
+  /** 切换智能体：停止当前请求，清空对话回到新会话草稿；历史列表由 agentId 变化触发的 effect 重新加载 */
   function switchAgent(nextAgentId: string) {
     if (nextAgentId === agentId || busy) return;
     invalidateRun();
+    turnLoadSeqRef.current += 1;
     agentIdRef.current = nextAgentId;
     setAgentId(nextAgentId);
     setMessages([]);
     setSessionId("");
-    setUserId(newUserId());
     setInput("");
   }
 
-  /** 新会话：清空消息并换新的 userId，下一条消息会拿到新的 sessionId */
+  /** 新会话：清空消息并回到“未创建”状态，下一条消息发送时会调用 createSession 创建新的持久化会话 */
   function startNewSession() {
     invalidateRun();
+    turnLoadSeqRef.current += 1;
     setMessages([]);
     setSessionId("");
-    setUserId(newUserId());
     setInput("");
-    onNotify("已开启新会话（下一条消息将创建新的 sessionId）");
+    onNotify("已开启新会话（发送首条消息时将创建新会话）");
+  }
+
+  /** 把后端轮次投影还原成前端消息气泡（用户消息 + 助手回答，失败/中止状态一并还原） */
+  function buildMessagesFromTurns(turns: ChatTurnItem[]): ChatMessage[] {
+    const out: ChatMessage[] = [];
+    for (const turn of turns) {
+      if (turn.userText) {
+        out.push({ id: ++msgIdRef.current, role: "user", content: turn.userText });
+      }
+      const status = turn.status ?? "";
+      const assistant: ChatMessage = {
+        id: ++msgIdRef.current,
+        role: "assistant",
+        content: turn.assistantText ?? "",
+        reasoning: turn.thinkingText || undefined,
+        streaming: status === "streaming",
+      };
+      if (status === "failed") {
+        assistant.error = turn.errorMessage || "对话失败";
+      }
+      if (status === "cancelled") {
+        assistant.aborted = true;
+        if (!assistant.content) assistant.content = "（已停止生成）";
+      }
+      out.push(assistant);
+    }
+    return out;
+  }
+
+  /** 切换到某条历史会话：带上它的 sessionId，并从 ai_chat_turn 回填全部轮次 */
+  async function openSession(targetSessionId: string) {
+    if (busyRef.current || targetSessionId === sessionId) return;
+    invalidateRun();
+    const loadSeq = ++turnLoadSeqRef.current;
+    setSessionId(targetSessionId);
+    setMessages([]);
+    setInput("");
+    setLoadingTurns(true);
+    try {
+      const turns = await listSessionTurns(targetSessionId);
+      if (turnLoadSeqRef.current !== loadSeq) return;
+      setMessages(buildMessagesFromTurns(turns));
+    } catch (e) {
+      if (turnLoadSeqRef.current === loadSeq) onNotify("加载会话历史失败：" + errorText(e));
+    } finally {
+      if (turnLoadSeqRef.current === loadSeq) setLoadingTurns(false);
+    }
+  }
+
+  /** 重命名历史会话（成功后同步更新本地列表标题） */
+  async function handleRenameSession(session: ChatSessionSummary) {
+    const next = window.prompt("重命名会话", session.title || "");
+    if (next === null) return;
+    const title = next.trim();
+    if (!title || title === (session.title ?? "")) return;
+    try {
+      await renameChatSession(session.sessionId, title);
+      setSessions((prev) =>
+        prev.map((item) => (item.sessionId === session.sessionId ? { ...item, title } : item)),
+      );
+    } catch (e) {
+      onNotify("重命名会话失败：" + errorText(e));
+    }
+  }
+
+  /** 逻辑删除历史会话；如果删的是当前会话，则清空对话回到新会话草稿 */
+  async function handleDeleteSession(session: ChatSessionSummary) {
+    if (busyRef.current) return;
+    const label = session.title || "新会话";
+    if (!window.confirm(`确定删除会话「${label}」吗？删除后不会再出现在历史列表中。`)) return;
+    try {
+      await deleteChatSession(session.sessionId, DESKTOP_USER_ID);
+      setSessions((prev) => prev.filter((item) => item.sessionId !== session.sessionId));
+      if (session.sessionId === sessionId) {
+        invalidateRun();
+        turnLoadSeqRef.current += 1;
+        setMessages([]);
+        setSessionId("");
+        setInput("");
+      }
+    } catch (e) {
+      onNotify("删除会话失败：" + errorText(e));
+    }
   }
 
   function stopGeneration() {
@@ -349,15 +485,15 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     };
 
     try {
-      // 首次发送：先建会话拿 sessionId（/chatStream 的 sessionId 为空时后端不会自动创建，会直接报错）
+      // 首次发送（新会话草稿）：先建持久化会话拿 sessionId，再带上它发起对话
       let sid = sessionId;
       if (!sid) {
-        sid = await createAgentSession(agentId, userId);
+        sid = await createAgentSession(agentId, DESKTOP_USER_ID);
         if (runSeqRef.current !== runSeq) return;
         setSessionId(sid);
       }
 
-      const payload = { agentId, userId, sessionId: sid, message: text };
+      const payload = { agentId, userId: DESKTOP_USER_ID, sessionId: sid, message: text };
       if (mode === "sync") {
         const content = await chatAgent(payload);
         patchAssistant({ content, streaming: false });
@@ -399,6 +535,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         // AI 可能在本轮调用了 saveGameDir / updateConfig 等本地工具：回合结束后立即重拉配置，
         // 顶栏目录胶囊、历史下拉和 Mod 库才能跟上（中途停止也照样同步一次）
         onConfigRefresh?.();
+        // 本轮回合投影已回填（标题/最后消息时间/token），刷新历史会话列表
+        void loadSessions(agentId);
       }
     }
   }
@@ -527,7 +665,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
 
         {/* 会话标识：联调信息弱化到中间空白区，窄窗口自动隐藏，悬浮可看完整值 */}
         <div className="hidden min-w-0 flex-1 items-center gap-2.5 truncate font-mono text-[10px] text-faint lg:flex">
-          <span className="truncate" title={`userId: ${userId}`}>userId: {userId}</span>
+          <span className="truncate" title={`userId: ${DESKTOP_USER_ID}`}>userId: {DESKTOP_USER_ID}</span>
           <span className="truncate" title={`sessionId: ${sessionId || "（未创建）"}`}>
             sessionId: {sessionId || "（未创建）"}
           </span>
@@ -548,7 +686,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
             variant="glass"
             onClick={startNewSession}
             disabled={!agentId}
-            title="清空消息并换用新的 userId，下一条消息会创建新的会话"
+            title="清空当前对话，下一条消息会创建一个新的持久化会话"
           >
             <Icon name="plus" size={13} />
             新会话
@@ -566,13 +704,97 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         </div>
       </header>
 
+      {/* 历史会话侧栏 + 当前对话区 */}
+      <div className="flex min-h-0 flex-1">
+        <aside className="flex w-[208px] shrink-0 flex-col border-r border-line bg-[var(--card-bg-soft)]">
+          <div className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] font-medium text-faint">
+            <span>历史会话</span>
+            <button
+              type="button"
+              className="rounded p-0.5 text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-ink disabled:opacity-50"
+              onClick={() => void loadSessions(agentId)}
+              disabled={loadingSessions || !agentId}
+              title="刷新历史会话列表"
+            >
+              <Icon name="refresh" size={11} className={loadingSessions ? "animate-spin" : undefined} />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+            {loadingSessions && sessions.length === 0 ? (
+              <p className="px-1.5 py-2 text-[11px] text-faint">正在读取历史会话…</p>
+            ) : sessions.length === 0 ? (
+              <p className="px-1.5 py-2 text-[11px] leading-relaxed text-faint">
+                暂无历史会话
+                <br />
+                发送首条消息后会自动保存到这里
+              </p>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {sessions.map((item) => {
+                  const activeItem = item.sessionId === sessionId;
+                  return (
+                    <div
+                      key={item.sessionId}
+                      className={cx(
+                        "group relative rounded-[10px] border transition-colors",
+                        activeItem
+                          ? "border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[var(--accent-soft)]"
+                          : "border-transparent hover:bg-[var(--card-bg)]",
+                        busy && "opacity-60",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        className="block w-full px-2 py-1.5 pr-7 text-left"
+                        disabled={busy}
+                        onClick={() => void openSession(item.sessionId)}
+                        title={item.title || "新会话"}
+                      >
+                        <span className={cx("block truncate text-[11.5px]", activeItem ? "text-ink" : "text-dim")}>
+                          {item.title || "新会话"}
+                        </span>
+                        <span className="mt-0.5 block font-mono text-[10px] text-faint">
+                          {formatSessionTime(item.lastMessageAt ?? item.createdAt)}
+                        </span>
+                      </button>
+                      <div className="absolute top-1 right-1 hidden items-center gap-0.5 group-hover:flex">
+                        <button
+                          type="button"
+                          className="rounded p-0.5 text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-ink disabled:opacity-50"
+                          disabled={busy}
+                          onClick={() => void handleRenameSession(item)}
+                          title="重命名会话"
+                        >
+                          <Icon name="edit" size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded p-0.5 text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-[var(--danger)] disabled:opacity-50"
+                          disabled={busy}
+                          onClick={() => void handleDeleteSession(item)}
+                          title="删除会话"
+                        >
+                          <Icon name="trash" size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
       {/* 消息区 */}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {/* 普通窗口 920px 居中；宽屏（2xl 及以上，最大化）铺满详情区，与配置页一致；气泡自身单独限宽保证行宽可读 */}
         <div className="mx-auto flex h-full w-full max-w-[920px] flex-col 2xl:max-w-none">
         {messages.length === 0 ? (
           <div className="flex h-full items-center justify-center">
-            {agentsError ? (
+            {loadingTurns ? (
+              <p className="text-[12px] text-faint">正在加载会话历史…</p>
+            ) : agentsError ? (
               <EmptyState
                 icon="alert"
                 title="获取智能体列表失败"
@@ -670,6 +892,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
               )}
             </div>
           </div>
+        </div>
+      </div>
         </div>
       </div>
       </div>

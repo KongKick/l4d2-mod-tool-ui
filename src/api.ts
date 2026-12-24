@@ -2374,7 +2374,8 @@ export function cancelUpdateDownload(): Promise<boolean> {
 
 /* ============================================================
    AI 智能体（后端 AgentServiceController）
-   接口：/api/v1/queryAiAgentConfigList、/createSession、/chat、/chatStream
+   接口：/api/v1/queryAiAgentConfigList、/createSession、/chat、/chatStream、
+        /listChatSessions、/listSessionTurns、/renameChatSession、/deleteChatSession
    ============================================================ */
 
 /** 智能体配置项；对应 AiAgentConfigResponseDTO */
@@ -2404,8 +2405,7 @@ export async function queryAiAgentConfigList(): Promise<AgentConfigItem[]> {
 /**
  * 创建会话并返回 sessionId。
  *
- * <p>注意：后端 createSession 以 userId 为键复用会话（同一 userId 重复调用返回同一个 sessionId），
- * 前端要“新建会话”需要换一个新的 userId。
+ * <p>后端每次调用都会新建一个持久化会话（SQLite），并把 agentId 绑定到会话，不再按 userId 复用。
  */
 export async function createAgentSession(agentId: string, userId: string): Promise<string> {
   const data = await apiPost<{ sessionId: string } | null>("/api/v1/createSession", {
@@ -2420,6 +2420,54 @@ export async function createAgentSession(agentId: string, userId: string): Promi
 export async function chatAgent(payload: AgentChatPayload): Promise<string> {
   const data = await apiPost<{ content?: string | null } | null>("/api/v1/chat", payload);
   return data?.content ?? "";
+}
+
+/** 历史会话摘要；对应 ChatSessionSummaryDTO */
+export interface ChatSessionSummary {
+  sessionId: string;
+  title?: string | null;
+  eventCount?: number | null;
+  /** 最后消息时间，epoch 毫秒 */
+  lastMessageAt?: number | null;
+  /** 会话创建时间，epoch 毫秒 */
+  createdAt?: number | null;
+}
+
+/** 单轮对话投影；对应 ChatTurnDTO */
+export interface ChatTurnItem {
+  turnId: string;
+  userText?: string | null;
+  assistantText?: string | null;
+  thinkingText?: string | null;
+  /** streaming / completed / failed / cancelled */
+  status?: string | null;
+  errorMessage?: string | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  createdAt?: number | null;
+  finishTime?: number | null;
+}
+
+/** 查询某智能体下某用户的历史会话列表（只含已有消息的会话，按最后消息时间倒序）。 */
+export async function listChatSessions(agentId: string, userId: string): Promise<ChatSessionSummary[]> {
+  const list = await apiPost<ChatSessionSummary[] | null>("/api/v1/listChatSessions", { agentId, userId });
+  return list ?? [];
+}
+
+/** 查询某会话的全部对话轮次（按时间升序），用于切换历史会话时回填消息。 */
+export async function listSessionTurns(sessionId: string): Promise<ChatTurnItem[]> {
+  const list = await apiPost<ChatTurnItem[] | null>("/api/v1/listSessionTurns", { sessionId });
+  return list ?? [];
+}
+
+/** 重命名会话标题。 */
+export function renameChatSession(sessionId: string, title: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/renameChatSession", { sessionId, title });
+}
+
+/** 逻辑删除会话（需传 userId 做归属校验）。 */
+export function deleteChatSession(sessionId: string, userId: string): Promise<boolean> {
+  return apiPost<boolean>("/api/v1/deleteChatSession", { sessionId, userId });
 }
 
 /* ============================================================
