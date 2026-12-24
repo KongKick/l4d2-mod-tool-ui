@@ -11,6 +11,9 @@
  * 2. userId 是桌面端固定值，不再用来区分会话；选中历史会话就是带上它的 sessionId。
  * 3. /chatStream 通过 SSE 帧推送 `data: {"type":"thinking|content|done|error",...}\n\n`，
  *    其中 thinking 是模型推理过程增量、content 是正式回答增量，前端分开累加并分别展示。
+ * 4. 轮次操作：用户消息可「编辑」（确认发送时先 POST /rewindChatSession(edit) 再重发）、助手消息可「重新生成」
+ *    （rewindChatSession(regenerate) 后重发原提问）或「回滚到此」（rewindChatSession(rollbackTo)）；
+ *    回滚只作用于对话层，AI 已通过工具改动的本地文件/配置不会自动还原。
  */
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -24,6 +27,7 @@ import {
   listSessionTurns,
   queryAiAgentConfigList,
   renameChatSession,
+  rewindChatSession,
   type AgentConfigItem,
   type ChatSessionSummary,
   type ChatTurnItem,
@@ -68,6 +72,16 @@ interface ChatMessage {
   error?: string;
   /** 仅 assistant：用户主动停止了生成 */
   aborted?: boolean;
+  /** 所属轮次 ID（来自 ai_chat_turn；同一轮的 user 与 assistant 消息共享） */
+  turnId?: string;
+  /** 仅 assistant：本轮的用户提问原文（“重新生成”时原样重发用） */
+  turnUserText?: string;
+}
+
+/** 正在编辑的历史消息草稿：发送时先回滚到该轮之前，再把编辑后的文本作为新消息发出 */
+interface EditingDraft {
+  turnId: string;
+  originalText: string;
 }
 
 /** 空会话时的常用示例问题 */
@@ -146,18 +160,51 @@ function ThinkingBlock({ text, active }: { text: string; active: boolean }) {
   );
 }
 
-/** 单条消息气泡：用户靠右、助手靠左 */
-const MessageBubble = memo(function MessageBubble({ msg }: { msg: ChatMessage }) {
+interface MessageBubbleProps {
+  msg: ChatMessage;
+  /** 点击用户消息「编辑」 */
+  onEdit?: (msg: ChatMessage) => void;
+  /** 点击助手消息「重新生成」 */
+  onRegenerate?: (msg: ChatMessage) => void;
+  /** 点击助手消息「回滚到此」 */
+  onRollback?: (msg: ChatMessage) => void;
+  /** 仅助手：是否显示「回滚到此」（最新一轮不显示） */
+  showRollback?: boolean;
+  /** 生成中禁用所有轮次操作 */
+  actionsDisabled?: boolean;
+}
+
+/** 单条消息气泡：用户靠右、助手靠左；带轮次 ID 的消息悬浮/底部提供编辑、重新生成、回滚到此操作 */
+const MessageBubble = memo(function MessageBubble({
+  msg,
+  onEdit,
+  onRegenerate,
+  onRollback,
+  showRollback,
+  actionsDisabled,
+}: MessageBubbleProps) {
   if (msg.role === "user") {
     return (
-      <div className="flex justify-end">
+      <div className="group flex flex-col items-end gap-1">
         <div className="max-w-[78%] rounded-[14px] rounded-br-[4px] 2xl:max-w-[860px] border border-[color-mix(in_srgb,var(--accent)_26%,transparent)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">
           {msg.content}
         </div>
+        {msg.turnId && onEdit && (
+          <button
+            type="button"
+            className="text-[10.5px] text-faint opacity-0 transition-opacity hover:text-ink group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+            disabled={actionsDisabled}
+            onClick={() => onEdit(msg)}
+            title="编辑这条提问，发送后会丢弃该轮及之后的对话"
+          >
+            编辑
+          </button>
+        )}
       </div>
     );
   }
   const hasContent = Boolean(msg.content);
+  const showActions = !msg.streaming && Boolean(msg.turnId) && (onRegenerate || (showRollback && onRollback));
   return (
     <div className="flex items-start gap-2.5">
       <span className="tile mt-0.5 h-7 w-7 shrink-0 text-[var(--accent)]">
@@ -179,6 +226,32 @@ const MessageBubble = memo(function MessageBubble({ msg }: { msg: ChatMessage })
         {msg.aborted && (
           <span className="mt-1 block text-[10.5px] text-faint">已停止生成</span>
         )}
+        {showActions && (
+          <div className="mt-1.5 flex items-center gap-2 border-t border-line/60 pt-1.5 text-[10.5px] text-faint">
+            {onRegenerate && (
+              <button
+                type="button"
+                className="transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={actionsDisabled}
+                onClick={() => onRegenerate(msg)}
+                title="保留这条提问之前的对话，重新生成这一轮回答"
+              >
+                重新生成
+              </button>
+            )}
+            {showRollback && onRollback && (
+              <button
+                type="button"
+                className="transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={actionsDisabled}
+                onClick={() => onRollback(msg)}
+                title="保留到这一轮为止，删除之后的所有对话"
+              >
+                回滚到此
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -199,6 +272,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   const [mode, setMode] = useState<ChatMode>("stream");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
+  // 正在编辑的历史用户消息（非空时，输入框显示编辑提示，发送走“先回滚再重发”流程）
+  const [editing, setEditing] = useState<EditingDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingAgents, setLoadingAgents] = useState(false);
   /**
@@ -358,6 +433,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     setMessages([]);
     setSessionId("");
     setInput("");
+    setEditing(null);
   }
 
   /** 新会话：清空消息并回到“未创建”状态，下一条消息发送时会调用 createSession 创建新的持久化会话 */
@@ -367,15 +443,16 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     setMessages([]);
     setSessionId("");
     setInput("");
+    setEditing(null);
     onNotify("已开启新会话（发送首条消息时将创建新会话）");
   }
 
-  /** 把后端轮次投影还原成前端消息气泡（用户消息 + 助手回答，失败/中止状态一并还原） */
+  /** 把后端轮次投影还原成前端消息气泡（用户消息 + 助手回答，失败/中止状态、turnId 一并还原） */
   function buildMessagesFromTurns(turns: ChatTurnItem[]): ChatMessage[] {
     const out: ChatMessage[] = [];
     for (const turn of turns) {
       if (turn.userText) {
-        out.push({ id: ++msgIdRef.current, role: "user", content: turn.userText });
+        out.push({ id: ++msgIdRef.current, role: "user", content: turn.userText, turnId: turn.turnId });
       }
       const status = turn.status ?? "";
       const assistant: ChatMessage = {
@@ -384,6 +461,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         content: turn.assistantText ?? "",
         reasoning: turn.thinkingText || undefined,
         streaming: status === "streaming",
+        turnId: turn.turnId,
+        turnUserText: turn.userText ?? "",
       };
       if (status === "failed") {
         assistant.error = turn.errorMessage || "对话失败";
@@ -397,6 +476,17 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     return out;
   }
 
+  /** 回合结束后从服务端拉取权威轮次列表重建消息（补上 turnId，并纠正失败/中止时的落库文本） */
+  async function syncTurnsFromServer(sid: string, runSeq?: number) {
+    try {
+      const turns = await listSessionTurns(sid);
+      if (runSeq !== undefined && runSeqRef.current !== runSeq) return;
+      if (turns.length > 0) setMessages(buildMessagesFromTurns(turns));
+    } catch {
+      // 同步失败时保留本地消息，不打断对话
+    }
+  }
+
   /** 切换到某条历史会话：带上它的 sessionId，并从 ai_chat_turn 回填全部轮次 */
   async function openSession(targetSessionId: string) {
     if (busyRef.current || targetSessionId === sessionId) return;
@@ -405,6 +495,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     setSessionId(targetSessionId);
     setMessages([]);
     setInput("");
+    setEditing(null);
     setLoadingTurns(true);
     try {
       const turns = await listSessionTurns(targetSessionId);
@@ -447,9 +538,88 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         setMessages([]);
         setSessionId("");
         setInput("");
+        setEditing(null);
       }
     } catch (e) {
       onNotify("删除会话失败：" + errorText(e));
+    }
+  }
+
+  /** 点击用户消息「编辑」：只进入编辑态（不改后端），等用户确认发送时才真正回滚并重发 */
+  function handleEditClick(msg: ChatMessage) {
+    if (busyRef.current || !msg.turnId) return;
+    setEditing({ turnId: msg.turnId, originalText: msg.content });
+    setInput(msg.content);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }
+
+  /** 取消编辑：退出编辑态并清空输入框，不改动任何会话数据 */
+  function cancelEdit() {
+    setEditing(null);
+    setInput("");
+  }
+
+  /** 重新生成：保留该轮提问，先回滚该轮及之后的事件/轮次，再用原提问重新发送 */
+  async function handleRegenerate(msg: ChatMessage) {
+    if (!msg.turnId || busyRef.current || !sessionId) return;
+    const targetTurnId = msg.turnId;
+    const userText = msg.turnUserText ?? "";
+    if (!userText) {
+      onNotify("缺少原始提问文本，无法重新生成");
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await rewindChatSession({ sessionId, userId: DESKTOP_USER_ID, turnId: targetTurnId, mode: "regenerate" });
+      // 本地截断到该轮用户消息之前，随后由 send 追加新的“用户提问 + 助手回答”气泡
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.role === "user" && m.turnId === targetTurnId);
+        return idx >= 0 ? prev.slice(0, idx) : prev;
+      });
+      setEditing(null);
+      busyRef.current = false;
+      setBusy(false);
+      await send(userText);
+    } catch (e) {
+      busyRef.current = false;
+      setBusy(false);
+      onNotify("重新生成失败：" + errorText(e));
+    }
+  }
+
+  /** 回滚到此：保留该轮及之前的对话，删除之后的轮次与事件；随后从服务端重新加载轮次 */
+  async function handleRollback(msg: ChatMessage) {
+    if (!msg.turnId || busyRef.current || !sessionId) return;
+    const targetTurnId = msg.turnId;
+    if (
+      !window.confirm(
+        "回滚到这一轮：该轮之后的所有对话会被删除；AI 已改动的本地文件/配置不会自动还原。确定继续吗？",
+      )
+    ) {
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const result = await rewindChatSession({
+        sessionId,
+        userId: DESKTOP_USER_ID,
+        turnId: targetTurnId,
+        mode: "rollbackTo",
+      });
+      const turns = await listSessionTurns(sessionId);
+      setMessages(buildMessagesFromTurns(turns));
+      setEditing(null);
+      onNotify(
+        `已回滚到该轮（移除 ${result?.removedTurnCount ?? 0} 轮对话、${result?.removedEventCount ?? 0} 条事件）`,
+      );
+      void loadSessions(agentId);
+    } catch (e) {
+      onNotify("回滚会话失败：" + errorText(e));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   }
 
@@ -457,14 +627,42 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     abortRef.current?.abort();
   }
 
-  async function send(textArg?: string) {
+  async function send(textArg?: string, options?: { skipEditing?: boolean }) {
     const text = (textArg ?? input).trim();
     if (!text || busyRef.current || !agentId) return;
+
+    // 编辑历史消息：先回滚到目标轮次之前（截断事件 + 还原会话状态），成功后再把编辑后的文本按普通新消息发送。
+    // 递归调用带 skipEditing，避免同一渲染闭包里尚未刷新的 editing 状态再次进入本分支。
+    if (editing && !options?.skipEditing) {
+      if (!sessionId) return;
+      const editedTurnId = editing.turnId;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        await rewindChatSession({ sessionId, userId: DESKTOP_USER_ID, turnId: editedTurnId, mode: "edit" });
+        setEditing(null);
+        // 本地先切掉被回滚轮次及之后的气泡，随后递归 send 会追加新的用户/助手气泡
+        setMessages((prev) => {
+          const idx = prev.findIndex((m) => m.role === "user" && m.turnId === editedTurnId);
+          return idx >= 0 ? prev.slice(0, idx) : prev;
+        });
+        busyRef.current = false;
+        setBusy(false);
+        await send(text, { skipEditing: true });
+      } catch (e) {
+        busyRef.current = false;
+        setBusy(false);
+        onNotify("编辑重发失败：" + errorText(e));
+      }
+      return;
+    }
 
     const runSeq = ++runSeqRef.current;
     busyRef.current = true;
     setBusy(true);
     setInput("");
+    // 当前活跃会话 ID（新会话在本轮创建后回填），finally 里用它向服务端同步权威轮次
+    let activeSid = sessionId;
 
     const userMsg: ChatMessage = { id: ++msgIdRef.current, role: "user", content: text };
     const assistantId = ++msgIdRef.current;
@@ -492,6 +690,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         if (runSeqRef.current !== runSeq) return;
         setSessionId(sid);
       }
+      activeSid = sid;
 
       const payload = { agentId, userId: DESKTOP_USER_ID, sessionId: sid, message: text };
       if (mode === "sync") {
@@ -537,13 +736,23 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         onConfigRefresh?.();
         // 本轮回合投影已回填（标题/最后消息时间/token），刷新历史会话列表
         void loadSessions(agentId);
+        // 用服务端 turn 列表重建消息：补上 turnId（供编辑/重新生成/回滚使用），并纠正失败/中止时的落库文本
+        if (activeSid) void syncTurnsFromServer(activeSid, runSeq);
       }
     }
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
-    // Shift+Enter 换行；输入法组字中的回车不触发发送
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    // 输入法组字中的按键不触发快捷键
+    if (event.nativeEvent.isComposing) return;
+    // Esc：退出历史消息编辑态
+    if (event.key === "Escape" && editing) {
+      event.preventDefault();
+      cancelEdit();
+      return;
+    }
+    // Shift+Enter 换行；Enter 发送（编辑态下即“保存并重新发送”）
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void send();
     }
@@ -600,6 +809,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   }
 
   const configMounted = configPhase !== "closed";
+  // 最新一轮的 turnId：最新助手消息不显示「回滚到此」（回滚到最新一轮没有可删除的后续内容）
+  const lastTurnId = [...messages].reverse().find((m) => m.role === "assistant")?.turnId;
 
   return (
     <Panel className="h-full">
@@ -851,7 +1062,15 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         ) : (
           <div className="flex flex-col gap-3">
             {messages.map((msg) => (
-              <MessageBubble key={msg.id} msg={msg} />
+              <MessageBubble
+                key={msg.id}
+                msg={msg}
+                onEdit={handleEditClick}
+                onRegenerate={handleRegenerate}
+                onRollback={handleRollback}
+                showRollback={msg.role === "assistant" && Boolean(msg.turnId) && msg.turnId !== lastTurnId}
+                actionsDisabled={busy}
+              />
             ))}
           </div>
         )}
@@ -862,19 +1081,41 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
       <div className="shrink-0 border-t border-line bg-[var(--card-bg-soft)] px-4 py-3">
         <div className="mx-auto flex w-full max-w-[920px] flex-col 2xl:max-w-none">
           <div className="agent-composer flex flex-col rounded-[16px]">
+            {editing && (
+              <div className="flex items-center gap-2 border-b border-line/70 px-3 py-1.5 text-[10.5px] text-faint">
+                <Icon name="edit" size={11} className="shrink-0 text-[var(--accent)]" />
+                <span className="min-w-0 flex-1 truncate">
+                  正在编辑历史消息：发送后将丢弃该轮及之后的对话（文件改动不会自动还原）
+                </span>
+                <button
+                  type="button"
+                  className="shrink-0 rounded px-1.5 py-0.5 text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-ink"
+                  onClick={cancelEdit}
+                  title="取消编辑（Esc）"
+                >
+                  取消
+                </button>
+              </div>
+            )}
             <textarea
               ref={inputRef}
               className="agent-composer-input"
               rows={1}
               value={input}
-              placeholder={agentId ? "输入消息…" : "请先选择智能体"}
+              placeholder={
+                editing
+                  ? "编辑消息后按 Enter 重新发送，Esc 取消…"
+                  : agentId
+                    ? "输入消息…"
+                    : "请先选择智能体"
+              }
               disabled={!agentId}
               onChange={(e) => setInput(e.currentTarget.value)}
               onKeyDown={handleKeyDown}
             />
             <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5">
               <span className="min-w-0 truncate pl-1 text-[10.5px] text-faint">
-                Enter 发送 · Shift+Enter 换行
+                {editing ? "Enter 重新发送 · Esc 取消编辑" : "Enter 发送 · Shift+Enter 换行"}
               </span>
               {busy && mode === "stream" ? (
                 <GlassButton size="sm" variant="danger" onClick={stopGeneration} title="中止当前流式请求">
@@ -887,7 +1128,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
                   onClick={() => void send()}
                   disabled={busy || !agentId || !input.trim()}
                 >
-                  {busy ? "请求中…" : "发送"}
+                  {busy ? "请求中…" : editing ? "重新发送" : "发送"}
                 </GlassButton>
               )}
             </div>

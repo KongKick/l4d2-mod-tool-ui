@@ -2375,7 +2375,7 @@ export function cancelUpdateDownload(): Promise<boolean> {
 /* ============================================================
    AI 智能体（后端 AgentServiceController）
    接口：/api/v1/queryAiAgentConfigList、/createSession、/chat、/chatStream、
-        /listChatSessions、/listSessionTurns、/renameChatSession、/deleteChatSession
+        /listChatSessions、/listSessionTurns、/renameChatSession、/deleteChatSession、/rewindChatSession
    ============================================================ */
 
 /** 智能体配置项；对应 AiAgentConfigResponseDTO */
@@ -2468,6 +2468,34 @@ export function renameChatSession(sessionId: string, title: string): Promise<boo
 /** 逻辑删除会话（需传 userId 做归属校验）。 */
 export function deleteChatSession(sessionId: string, userId: string): Promise<boolean> {
   return apiPost<boolean>("/api/v1/deleteChatSession", { sessionId, userId });
+}
+
+/** 会话回滚模式：edit=编辑重发；regenerate=重新生成；rollbackTo=保留目标轮及之前（回滚到此） */
+export type ChatRewindMode = "edit" | "regenerate" | "rollbackTo";
+
+/** 会话回滚请求体；对应 RewindChatSessionRequestDTO */
+export interface RewindChatSessionPayload {
+  sessionId: string;
+  userId: string;
+  turnId: string;
+  mode: ChatRewindMode;
+}
+
+/** 会话回滚结果；对应 RewindChatSessionResponseDTO */
+export interface RewindChatSessionResult {
+  sessionId: string;
+  userText?: string | null;
+  removedEventCount?: number | null;
+  removedTurnCount?: number | null;
+}
+
+/**
+ * 回滚会话到指定轮次（POST /api/v1/rewindChatSession）。
+ *
+ * <p>只回滚对话层（事件、轮次、session.state）；AI 已通过工具改动的本地文件/配置不会自动还原。
+ */
+export function rewindChatSession(payload: RewindChatSessionPayload): Promise<RewindChatSessionResult | null> {
+  return apiPost<RewindChatSessionResult | null>("/api/v1/rewindChatSession", payload);
 }
 
 /* ============================================================
