@@ -11,9 +11,13 @@
  * 2. userId 是桌面端固定值，不再用来区分会话；选中历史会话就是带上它的 sessionId。
  * 3. /chatStream 通过 SSE 帧推送 `data: {"type":"thinking|content|done|error",...}\n\n`，
  *    其中 thinking 是模型推理过程增量、content 是正式回答增量，前端分开累加并分别展示。
- * 4. 轮次操作：用户消息可「编辑」（确认发送时先 POST /rewindChatSession(edit) 再重发）、助手消息可「重新生成」
+ * 4. 轮次操作：用户消息可「编辑」（确认发送时先 POST /rewindChatSession(edit) 再重发）或「回滚本轮」
+ *    （rewindChatSession(edit) 截断到该轮之前，不重发，可选恢复文件）；助手消息可「重新生成」
  *    （rewindChatSession(regenerate) 后重发原提问）或「回滚到此」（rewindChatSession(rollbackTo)）；
- *    回滚只作用于对话层，AI 已通过工具改动的本地文件/配置不会自动还原。
+ *    「回滚本轮 / 回滚到此」在弹出的应用内毛玻璃弹窗中直接选择「仅回滚对话 / 回滚并恢复文件」
+ *    （restoreFiles）。编辑重发与重新生成当前只回滚对话层，不恢复文件。
+ * 5. 所有确认/重命名均使用应用内弹窗，禁止用 window.confirm / window.prompt：
+ *    Tauri WebView2 的原生 confirm 会先返回并把弹窗异步展示，导致「未点确定就已执行删除」。
  */
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -36,7 +40,7 @@ import { AgentConfigPanel } from "./AgentConfigPanel";
 import { GlassButton } from "./GlassButton";
 import { Icon } from "./Icon";
 import { MarkdownContent } from "./MarkdownContent";
-import { EmptyState, Panel, Segmented } from "./ui";
+import { ConfirmDialog, EmptyState, Modal, Panel, PromptDialog, Segmented } from "./ui";
 import { useHoverCard, type HoverCardContent } from "./HoverCard";
 import { cx } from "../lib/cx";
 import { prefersReducedMotion } from "../lib/motion";
@@ -84,8 +88,19 @@ interface EditingDraft {
   originalText: string;
 }
 
+/** 轮次回滚确认弹窗：在同一个弹窗内选择“仅回滚对话”或“回滚并恢复文件” */
+interface RewindConfirmState {
+  turnId: string;
+  mode: "rollbackTo" | "edit";
+  message: string;
+  donePrefix: string;
+}
+
 /** 空会话时的常用示例问题 */
 const SUGGESTIONS = ["帮我排查 Mod 冲突", "游戏报错闪退怎么排查？"];
+
+/** 历史会话侧栏折叠状态（持久化到 localStorage，重开页面仍保持） */
+const HISTORY_COLLAPSED_KEY = "l4d2.agent.historyCollapsed";
 
 /** 桌面端固定用户标识：会话归属按 (agentId, userId) 查询，同一台电脑固定使用该值 */
 const DESKTOP_USER_ID = "desktop-local";
@@ -164,6 +179,8 @@ interface MessageBubbleProps {
   msg: ChatMessage;
   /** 点击用户消息「编辑」 */
   onEdit?: (msg: ChatMessage) => void;
+  /** 点击用户消息「回滚本轮」：撤销该轮及之后对话，可选恢复文件 */
+  onUndo?: (msg: ChatMessage) => void;
   /** 点击助手消息「重新生成」 */
   onRegenerate?: (msg: ChatMessage) => void;
   /** 点击助手消息「回滚到此」 */
@@ -178,6 +195,7 @@ interface MessageBubbleProps {
 const MessageBubble = memo(function MessageBubble({
   msg,
   onEdit,
+  onUndo,
   onRegenerate,
   onRollback,
   showRollback,
@@ -189,16 +207,31 @@ const MessageBubble = memo(function MessageBubble({
         <div className="max-w-[78%] rounded-[14px] rounded-br-[4px] 2xl:max-w-[860px] border border-[color-mix(in_srgb,var(--accent)_26%,transparent)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap text-ink">
           {msg.content}
         </div>
-        {msg.turnId && onEdit && (
-          <button
-            type="button"
-            className="text-[10.5px] text-faint opacity-0 transition-opacity hover:text-ink group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
-            disabled={actionsDisabled}
-            onClick={() => onEdit(msg)}
-            title="编辑这条提问，发送后会丢弃该轮及之后的对话"
-          >
-            编辑
-          </button>
+        {msg.turnId && (onEdit || onUndo) && (
+          <div className="flex items-center gap-2.5 text-[10.5px] text-faint opacity-0 transition-opacity group-hover:opacity-100">
+            {onEdit && (
+              <button
+                type="button"
+                className="transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+                disabled={actionsDisabled}
+                onClick={() => onEdit(msg)}
+                title="编辑这条提问，发送后会丢弃该轮及之后的对话"
+              >
+                编辑
+              </button>
+            )}
+            {onUndo && (
+              <button
+                type="button"
+                className="transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+                disabled={actionsDisabled}
+                onClick={() => onUndo(msg)}
+                title="撤销这一轮及之后的对话，并可选择恢复 AI 改动的本地文件"
+              >
+                回滚本轮
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -267,6 +300,14 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   // 历史会话列表（当前智能体 + 桌面端 userId 维度）
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  // 历史会话侧栏是否折叠：折叠后只保留窄条，把宽度让给对话区；状态持久化到 localStorage
+  const [historyCollapsed, setHistoryCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(HISTORY_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   // 切换历史会话时正在回填轮次
   const [loadingTurns, setLoadingTurns] = useState(false);
   const [mode, setMode] = useState<ChatMode>("stream");
@@ -274,6 +315,13 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   const [input, setInput] = useState("");
   // 正在编辑的历史用户消息（非空时，输入框显示编辑提示，发送走“先回滚再重发”流程）
   const [editing, setEditing] = useState<EditingDraft | null>(null);
+  // 会话重命名 / 删除 / 轮次回滚全部使用应用内弹窗，替代 Tauri WebView 下会提前返回且不阻塞的原生 confirm/prompt
+  const [renamingSession, setRenamingSession] = useState<ChatSessionSummary | null>(null);
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [deletingSession, setDeletingSession] = useState<ChatSessionSummary | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [rewindConfirm, setRewindConfirm] = useState<RewindConfirmState | null>(null);
+  const [rewindBusy, setRewindBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loadingAgents, setLoadingAgents] = useState(false);
   /**
@@ -414,6 +462,16 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   // 组件卸载时清掉过渡定时器，避免回调落到已卸载的组件
   useEffect(() => clearConfigTimers, []);
 
+  /** 切换历史会话侧栏折叠状态并写入 localStorage；本地存储不可用时仅本次打开期间生效 */
+  function updateHistoryCollapsed(collapsed: boolean) {
+    setHistoryCollapsed(collapsed);
+    try {
+      window.localStorage.setItem(HISTORY_COLLAPSED_KEY, collapsed ? "1" : "0");
+    } catch {
+      /* 忽略存储异常 */
+    }
+  }
+
   /** 中止当前请求并让它的后续回调全部失效 */
   function invalidateRun() {
     runSeqRef.current += 1;
@@ -479,7 +537,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
   /** 回合结束后从服务端拉取权威轮次列表重建消息（补上 turnId，并纠正失败/中止时的落库文本） */
   async function syncTurnsFromServer(sid: string, runSeq?: number) {
     try {
-      const turns = await listSessionTurns(sid);
+      const turns = await listSessionTurns(sid, DESKTOP_USER_ID);
       if (runSeq !== undefined && runSeqRef.current !== runSeq) return;
       if (turns.length > 0) setMessages(buildMessagesFromTurns(turns));
     } catch {
@@ -498,7 +556,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     setEditing(null);
     setLoadingTurns(true);
     try {
-      const turns = await listSessionTurns(targetSessionId);
+      const turns = await listSessionTurns(targetSessionId, DESKTOP_USER_ID);
       if (turnLoadSeqRef.current !== loadSeq) return;
       setMessages(buildMessagesFromTurns(turns));
     } catch (e) {
@@ -508,31 +566,45 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     }
   }
 
-  /** 重命名历史会话（成功后同步更新本地列表标题） */
-  async function handleRenameSession(session: ChatSessionSummary) {
-    const next = window.prompt("重命名会话", session.title || "");
-    if (next === null) return;
-    const title = next.trim();
-    if (!title || title === (session.title ?? "")) return;
+  /** 点击重命名：只打开应用内输入弹窗，确认前不改后端、不改本地列表 */
+function handleRenameSession(session: ChatSessionSummary) {
+    if (busyRef.current) return;
+    setRenamingSession(session);
+  }
+
+  /** 确认重命名：后端成功后再关闭弹窗并同步本地标题 */
+  async function confirmRenameSession(title: string) {
+    const target = renamingSession;
+    if (!target || renameBusy || busyRef.current) return;
+    setRenameBusy(true);
     try {
-      await renameChatSession(session.sessionId, title);
+      await renameChatSession(target.sessionId, title);
       setSessions((prev) =>
-        prev.map((item) => (item.sessionId === session.sessionId ? { ...item, title } : item)),
+        prev.map((item) => (item.sessionId === target.sessionId ? { ...item, title } : item)),
       );
+      setRenamingSession(null);
     } catch (e) {
       onNotify("重命名会话失败：" + errorText(e));
+    } finally {
+      setRenameBusy(false);
     }
   }
 
-  /** 逻辑删除历史会话；如果删的是当前会话，则清空对话回到新会话草稿 */
-  async function handleDeleteSession(session: ChatSessionSummary) {
+  /** 点击删除：只打开应用内确认弹窗；用户明确点确认前绝不调用删除接口 */
+  function handleDeleteSession(session: ChatSessionSummary) {
     if (busyRef.current) return;
-    const label = session.title || "新会话";
-    if (!window.confirm(`确定删除会话「${label}」吗？删除后不会再出现在历史列表中。`)) return;
+    setDeletingSession(session);
+  }
+
+  /** 确认删除历史会话：接口成功后才从列表移除；删的是当前会话则清空对话回到新会话草稿 */
+  async function confirmDeleteSession() {
+    const target = deletingSession;
+    if (!target || deleteBusy || busyRef.current) return;
+    setDeleteBusy(true);
     try {
-      await deleteChatSession(session.sessionId, DESKTOP_USER_ID);
-      setSessions((prev) => prev.filter((item) => item.sessionId !== session.sessionId));
-      if (session.sessionId === sessionId) {
+      await deleteChatSession(target.sessionId, DESKTOP_USER_ID);
+      setSessions((prev) => prev.filter((item) => item.sessionId !== target.sessionId));
+      if (target.sessionId === sessionId) {
         invalidateRun();
         turnLoadSeqRef.current += 1;
         setMessages([]);
@@ -540,8 +612,11 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         setInput("");
         setEditing(null);
       }
+      setDeletingSession(null);
     } catch (e) {
       onNotify("删除会话失败：" + errorText(e));
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -588,31 +663,53 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     }
   }
 
-  /** 回滚到此：保留该轮及之前的对话，删除之后的轮次与事件；随后从服务端重新加载轮次 */
-  async function handleRollback(msg: ChatMessage) {
-    if (!msg.turnId || busyRef.current || !sessionId) return;
-    const targetTurnId = msg.turnId;
-    if (
-      !window.confirm(
-        "回滚到这一轮：该轮之后的所有对话会被删除；AI 已改动的本地文件/配置不会自动还原。确定继续吗？",
-      )
-    ) {
-      return;
-    }
+  /** 打开回滚确认弹窗：不直接调用后端，由用户在弹窗内明确选择是否恢复文件 */
+  function requestRewind(
+    targetTurnId: string,
+    mode: "rollbackTo" | "edit",
+    message: string,
+    donePrefix: string,
+  ) {
+    if (busyRef.current || !sessionId) return;
+    setRewindConfirm({ turnId: targetTurnId, mode, message, donePrefix });
+  }
+
+  /** 执行回滚：restoreFiles=true 按写前快照恢复文件；false 只回滚对话层 */
+  async function executeRewind(restoreFiles: boolean) {
+    const dialog = rewindConfirm;
+    if (!dialog || rewindBusy || busyRef.current || !sessionId) return;
     busyRef.current = true;
     setBusy(true);
+    setRewindBusy(true);
     try {
       const result = await rewindChatSession({
         sessionId,
         userId: DESKTOP_USER_ID,
-        turnId: targetTurnId,
-        mode: "rollbackTo",
+        turnId: dialog.turnId,
+        mode: dialog.mode,
+        restoreFiles,
       });
-      const turns = await listSessionTurns(sessionId);
+      const turns = await listSessionTurns(sessionId, DESKTOP_USER_ID);
       setMessages(buildMessagesFromTurns(turns));
       setEditing(null);
+      setRewindConfirm(null);
+      const fr = result?.fileRestore;
+      let fileSummary = "";
+      if (fr) {
+        const parts: string[] = [];
+        if (fr.restoredCount) parts.push(`恢复原文件 ${fr.restoredCount} 个`);
+        if (fr.deletedCount) parts.push(`删除新建文件 ${fr.deletedCount} 个`);
+        if (fr.skippedCount) parts.push(`冲突跳过 ${fr.skippedCount} 个`);
+        if (fr.failedCount) parts.push(`失败 ${fr.failedCount} 个`);
+        if (fr.metadataRestoredCount) parts.push(`索引补偿 ${fr.metadataRestoredCount} 项`);
+        if (fr.metadataFailedCount) parts.push(`索引失败 ${fr.metadataFailedCount} 项`);
+        if (parts.length) fileSummary = `；文件：${parts.join("、")}`;
+        if (fr.unsupportedCount) fileSummary += `；不可逆清理操作 ${fr.unsupportedCount} 次无法恢复`;
+        if (fr.warnings?.length) fileSummary += `（${fr.warnings.join("；")}）`;
+        if (fr.errorMessage) fileSummary += `；文件恢复异常：${fr.errorMessage}`;
+      }
       onNotify(
-        `已回滚到该轮（移除 ${result?.removedTurnCount ?? 0} 轮对话、${result?.removedEventCount ?? 0} 条事件）`,
+        `${dialog.donePrefix}（移除 ${result?.removedTurnCount ?? 0} 轮对话、${result?.removedEventCount ?? 0} 条事件${fileSummary}）`,
       );
       void loadSessions(agentId);
     } catch (e) {
@@ -620,7 +717,30 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
     } finally {
       busyRef.current = false;
       setBusy(false);
+      setRewindBusy(false);
     }
+  }
+
+  /** 回滚到此：保留该轮及之前的对话，删除之后的轮次与事件；随后从服务端重新加载轮次 */
+  function handleRollback(msg: ChatMessage) {
+    if (!msg.turnId) return;
+    requestRewind(
+      msg.turnId,
+      "rollbackTo",
+      "回滚到这一轮：该轮之后的所有对话会被删除。",
+      "已回滚到该轮",
+    );
+  }
+
+  /** 回滚本轮：删除该用户提问所在轮次及之后的所有对话（不重发），可选恢复该轮 AI 改动过的本地文件 */
+  function handleUndo(msg: ChatMessage) {
+    if (!msg.turnId) return;
+    requestRewind(
+      msg.turnId,
+      "edit",
+      "回滚本轮：这一轮及之后的所有对话都会被删除。",
+      "已回滚本轮",
+    );
   }
 
   function stopGeneration() {
@@ -917,9 +1037,44 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
 
       {/* 历史会话侧栏 + 当前对话区 */}
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[208px] shrink-0 flex-col border-r border-line bg-[var(--card-bg-soft)]">
-          <div className="flex shrink-0 items-center justify-between px-3 py-2 text-[11px] font-medium text-faint">
-            <span>历史会话</span>
+        <aside
+          className={cx(
+            "flex shrink-0 flex-col overflow-hidden border-r border-line bg-[var(--card-bg-soft)] transition-[width] duration-200 ease-out",
+            historyCollapsed ? "w-[44px]" : "w-[208px]",
+          )}
+        >
+          {historyCollapsed ? (
+            /* 折叠态：只留窄条 + 展开按钮 + 纵向标题 + 会话数量，把宽度让给对话区 */
+            <div className="flex h-full w-[44px] flex-col items-center py-2">
+              <button
+                type="button"
+                className="flex h-7 w-7 items-center justify-center rounded-[8px] text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-ink"
+                onClick={() => updateHistoryCollapsed(false)}
+                title="展开历史会话"
+                aria-label="展开历史会话"
+                aria-expanded={false}
+                aria-controls="agent-history-panel"
+              >
+                <Icon name="chevron" size={12} />
+              </button>
+              <div className="mt-1.5 flex min-h-0 flex-1 flex-col items-center gap-2">
+                <span className="select-none text-[10px] tracking-[0.16em] text-faint [writing-mode:vertical-rl]">
+                  历史会话
+                </span>
+                {sessions.length > 0 && (
+                  <span
+                    className="rounded-full border border-line bg-[var(--card-bg)] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-faint"
+                    title={`共 ${sessions.length} 个历史会话`}
+                  >
+                    {sessions.length}
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div id="agent-history-panel" className="flex h-full w-[208px] flex-col">
+          <div className="flex shrink-0 items-center gap-0.5 px-3 py-2 text-[11px] font-medium text-faint">
+            <span className="min-w-0 flex-1">历史会话</span>
             <button
               type="button"
               className="rounded p-0.5 text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-ink disabled:opacity-50"
@@ -928,6 +1083,17 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
               title="刷新历史会话列表"
             >
               <Icon name="refresh" size={11} className={loadingSessions ? "animate-spin" : undefined} />
+            </button>
+            <button
+              type="button"
+              className="rounded p-0.5 text-faint transition-colors hover:bg-[var(--card-bg)] hover:text-ink"
+              onClick={() => updateHistoryCollapsed(true)}
+              title="收起历史会话"
+              aria-label="收起历史会话"
+              aria-expanded={true}
+              aria-controls="agent-history-panel"
+            >
+              <Icon name="chevron" size={12} className="rotate-180" />
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
@@ -994,6 +1160,8 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
               </div>
             )}
           </div>
+            </div>
+          )}
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
@@ -1066,6 +1234,7 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
                 key={msg.id}
                 msg={msg}
                 onEdit={handleEditClick}
+                onUndo={handleUndo}
                 onRegenerate={handleRegenerate}
                 onRollback={handleRollback}
                 showRollback={msg.role === "assistant" && Boolean(msg.turnId) && msg.turnId !== lastTurnId}
@@ -1169,6 +1338,109 @@ export function AgentPanel({ onNotify, active, onConfigRefresh, onOpenModelConfi
         </div>
       )}
       </div>
+
+      {/* 会话重命名：应用内输入弹窗，确认前不改动任何数据（替代 Tauri 下不可靠的 window.prompt） */}
+      {renamingSession && (
+        <PromptDialog
+          title="重命名会话"
+          label="会话名称"
+          defaultValue={renamingSession.title || ""}
+          placeholder="输入新的会话名称"
+          confirmText="保存"
+          busy={renameBusy}
+          onCancel={() => {
+            if (!renameBusy) setRenamingSession(null);
+          }}
+          onConfirm={(value) => void confirmRenameSession(value)}
+        />
+      )}
+
+      {/* 删除会话确认：只有点击「删除会话」按钮才会调用后端，取消/关闭不会产生任何副作用 */}
+      {deletingSession && (
+        <ConfirmDialog
+          title="删除会话？"
+          message={`确定删除会话「${deletingSession.title || "新会话"}」吗？删除后不会再出现在历史列表中。`}
+          details={[
+            "只删除该会话的对话记录（逻辑删除），不会删除其他会话。",
+            "如果删除的是当前正在查看的会话，界面会清空并回到新会话草稿。",
+          ]}
+          confirmText="删除会话"
+          cancelText="取消"
+          tone="danger"
+          icon="trash"
+          busy={deleteBusy}
+          onCancel={() => {
+            if (!deleteBusy) setDeletingSession(null);
+          }}
+          onConfirm={() => void confirmDeleteSession()}
+        />
+      )}
+
+      {/* 轮次回滚确认：一个弹窗给清三个选择，避免原生确认链“未点确定就执行”的问题 */}
+      {rewindConfirm && (
+        <Modal
+          title={rewindConfirm.mode === "rollbackTo" ? "回滚到此轮？" : "回滚本轮？"}
+          size="sm"
+          onClose={() => {
+            if (!rewindBusy) setRewindConfirm(null);
+          }}
+          dismissable={!rewindBusy}
+          showClose={false}
+          footer={
+            <>
+              <GlassButton
+                size="sm"
+                variant="ghost"
+                onClick={() => setRewindConfirm(null)}
+                disabled={rewindBusy}
+              >
+                取消
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="glass"
+                onClick={() => void executeRewind(false)}
+                disabled={rewindBusy}
+              >
+                仅回滚对话
+              </GlassButton>
+              <GlassButton
+                size="sm"
+                variant="danger"
+                onClick={() => void executeRewind(true)}
+                disabled={rewindBusy}
+              >
+                {rewindBusy ? "处理中…" : "回滚并恢复文件"}
+              </GlassButton>
+            </>
+          }
+        >
+          <div className="flex gap-3">
+            <span className="tile mt-0.5 h-9 w-9 shrink-0 text-[var(--danger)]">
+              <Icon name="alert" size={17} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[12.5px] leading-relaxed text-dim">
+                {rewindConfirm.message}
+                删除后无法恢复这段对话，请确认后选择一种方式继续。
+              </p>
+              <ul className="mt-2 space-y-1">
+                <li className="flex gap-1.5 text-[11px] leading-relaxed text-faint">
+                  <span className="shrink-0">·</span>
+                  <span>「仅回滚对话」：只删除对话轮次与事件，不改动任何本地文件。</span>
+                </li>
+                <li className="flex gap-1.5 text-[11px] leading-relaxed text-faint">
+                  <span className="shrink-0">·</span>
+                  <span>
+                    「回滚并恢复文件」：按写前快照还原 AI 改动过的文件并删除 AI 新建的文件；
+                    如果文件之后被其他操作改过会跳过并提示，不可逆清理操作无法恢复。
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </Modal>
+      )}
       {agentCard.node}
     </Panel>
   );

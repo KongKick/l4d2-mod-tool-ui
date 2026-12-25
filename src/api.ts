@@ -2454,9 +2454,9 @@ export async function listChatSessions(agentId: string, userId: string): Promise
   return list ?? [];
 }
 
-/** 查询某会话的全部对话轮次（按时间升序），用于切换历史会话时回填消息。 */
-export async function listSessionTurns(sessionId: string): Promise<ChatTurnItem[]> {
-  const list = await apiPost<ChatTurnItem[] | null>("/api/v1/listSessionTurns", { sessionId });
+/** 查询某会话的全部对话轮次（按时间升序，需传 userId 做归属校验），用于切换历史会话时回填消息。 */
+export async function listSessionTurns(sessionId: string, userId: string): Promise<ChatTurnItem[]> {
+  const list = await apiPost<ChatTurnItem[] | null>("/api/v1/listSessionTurns", { sessionId, userId });
   return list ?? [];
 }
 
@@ -2479,6 +2479,28 @@ export interface RewindChatSessionPayload {
   userId: string;
   turnId: string;
   mode: ChatRewindMode;
+  /** 是否同时按写前快照恢复被删除轮次中 AI 写工具改动的本地文件；默认 false */
+  restoreFiles?: boolean;
+}
+
+/** 文件恢复冲突明细；对应 FileRestoreConflictDTO */
+export interface FileRestoreConflict {
+  path: string;
+  reason?: string | null;
+}
+
+/** 文件恢复结果摘要；对应 RewindFileRestoreDTO */
+export interface RewindFileRestoreSummary {
+  restoredCount?: number | null;
+  deletedCount?: number | null;
+  skippedCount?: number | null;
+  failedCount?: number | null;
+  metadataRestoredCount?: number | null;
+  metadataFailedCount?: number | null;
+  unsupportedCount?: number | null;
+  warnings?: string[] | null;
+  conflicts?: FileRestoreConflict[] | null;
+  errorMessage?: string | null;
 }
 
 /** 会话回滚结果；对应 RewindChatSessionResponseDTO */
@@ -2487,12 +2509,15 @@ export interface RewindChatSessionResult {
   userText?: string | null;
   removedEventCount?: number | null;
   removedTurnCount?: number | null;
+  /** 仅请求 restoreFiles=true 时返回 */
+  fileRestore?: RewindFileRestoreSummary | null;
 }
 
 /**
  * 回滚会话到指定轮次（POST /api/v1/rewindChatSession）。
  *
- * <p>只回滚对话层（事件、轮次、session.state）；AI 已通过工具改动的本地文件/配置不会自动还原。
+ * <p>默认只回滚对话层（事件、轮次、session.state）；传 restoreFiles=true 时，
+ * 后端会按写前快照恢复被删除轮次中 AI 写工具修改过的文件，并删除 AI 新建的文件（冲突项跳过并返回明细）。
  */
 export function rewindChatSession(payload: RewindChatSessionPayload): Promise<RewindChatSessionResult | null> {
   return apiPost<RewindChatSessionResult | null>("/api/v1/rewindChatSession", payload);
